@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (must match authenticated request.auth.uid)
+    // Purpose: Stores ONLY user-defined custom watchlist rules and
+    //          anonymized protection counters. Raw prompts, masked
+    //          prompts, and secret token maps are NEVER stored here.
+    // Fields:
+    //   - watchlist: list<map> (optional, max 30 items)
+    //       Each item is a CustomRule map with exact keys:
+    //         - id: string (required, 1..64 chars)
+    //         - keyword: string (required, 1..100 chars)
+    //         - category: string (required, one of:
+    //             'PERSON', 'ORG', 'AMOUNT', 'EMAIL', 'PHONE',
+    //             'SECRET', 'LOCATION', 'CUSTOM')
+    //   - totalPromptsProtected: number (optional, 0..1000000000)
+    //   - totalSecretsMasked: number (optional, 0..1000000000)
+    //   - onDeviceScans: number (optional, 0..1000000000)
+    //   - cloudAudits: number (optional, 0..1000000000)
+    //   - responsesRestored: number (optional, 0..1000000000)
+    //   - updatedAt: timestamp (required on create and update)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated Firebase user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the target user document
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that required fields exist on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the incoming document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate an optional non-negative bounded counter field
+    function isValidOptionalCounter(data, field) {
+      return !(field in data) ||
+        (data[field] is number &&
+         data[field] >= 0 &&
+         data[field] <= 1000000000);
+    }
+
+    // Validate a single CustomRule map inside watchlist
+    function isValidCustomRule(rule) {
+      return rule is map &&
+        rule.keys().hasAll(['id', 'keyword', 'category']) &&
+        rule.keys().hasOnly(['id', 'keyword', 'category']) &&
+        rule.id is string &&
+        rule.id.size() > 0 &&
+        rule.id.size() <= 64 &&
+        rule.keyword is string &&
+        rule.keyword.size() > 0 &&
+        rule.keyword.size() <= 100 &&
+        rule.category in [
+          'PERSON',
+          'ORG',
+          'AMOUNT',
+          'EMAIL',
+          'PHONE',
+          'SECRET',
+          'LOCATION',
+          'CUSTOM'
+        ];
+    }
+
+    // Validate a watchlist entry at index if present
+    function isValidRuleAt(rules, idx) {
+      return rules.size() <= idx || isValidCustomRule(rules[idx]);
+    }
+
+    // Validate the watchlist list (bounded to 30 items, deep item validation)
+    function isValidWatchlist(rules) {
+      return rules is list &&
+        rules.size() <= 30 &&
+        isValidRuleAt(rules, 0) &&
+        isValidRuleAt(rules, 1) &&
+        isValidRuleAt(rules, 2) &&
+        isValidRuleAt(rules, 3) &&
+        isValidRuleAt(rules, 4) &&
+        isValidRuleAt(rules, 5) &&
+        isValidRuleAt(rules, 6) &&
+        isValidRuleAt(rules, 7) &&
+        isValidRuleAt(rules, 8) &&
+        isValidRuleAt(rules, 9) &&
+        isValidRuleAt(rules, 10) &&
+        isValidRuleAt(rules, 11) &&
+        isValidRuleAt(rules, 12) &&
+        isValidRuleAt(rules, 13) &&
+        isValidRuleAt(rules, 14) &&
+        isValidRuleAt(rules, 15) &&
+        isValidRuleAt(rules, 16) &&
+        isValidRuleAt(rules, 17) &&
+        isValidRuleAt(rules, 18) &&
+        isValidRuleAt(rules, 19) &&
+        isValidRuleAt(rules, 20) &&
+        isValidRuleAt(rules, 21) &&
+        isValidRuleAt(rules, 22) &&
+        isValidRuleAt(rules, 23) &&
+        isValidRuleAt(rules, 24) &&
+        isValidRuleAt(rules, 25) &&
+        isValidRuleAt(rules, 26) &&
+        isValidRuleAt(rules, 27) &&
+        isValidRuleAt(rules, 28) &&
+        isValidRuleAt(rules, 29);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Strictly validate /users/{userId} schema on both create and update
+    function isValidUserDocument(data) {
+      return hasOnlyAllowedFields([
+          'watchlist',
+          'totalPromptsProtected',
+          'totalSecretsMasked',
+          'onDeviceScans',
+          'cloudAudits',
+          'responsesRestored',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(['updatedAt']) &&
+        data.updatedAt is timestamp &&
+        (!('watchlist' in data) || isValidWatchlist(data.watchlist)) &&
+        isValidOptionalCounter(data, 'totalPromptsProtected') &&
+        isValidOptionalCounter(data, 'totalSecretsMasked') &&
+        isValidOptionalCounter(data, 'onDeviceScans') &&
+        isValidOptionalCounter(data, 'cloudAudits') &&
+        isValidOptionalCounter(data, 'responsesRestored');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserDocument(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserDocument(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "zeroleak-hybrid-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ZeroLeak — Two-layer Hybrid AI Privacy Firewall Chrome Extension built with Firebase AI Logic",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "tsc --noEmit && vite build && vite build --config vite.content.config.ts",
+    "build:hosting": "vite build --config vite.hosting.config.ts"
+  },
+  "dependencies": {
+    "firebase": "latest",
+    "lucide-react": "^0.511.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/chrome": "^0.0.312",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  }
+}

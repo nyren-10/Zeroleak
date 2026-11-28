@@ -1,0 +1,32 @@
+{
+  "parameters": {
+    "zeroleak_cloud_model": {
+      "defaultValue": {
+        "value": "gemini-3.5-flash-lite"
+      },
+      "valueType": "STRING",
+      "description": "Cloud Gemini model used for Step 2 Mosaic Audit & Rewrite"
+    },
+    "zeroleak_fallback_model": {
+      "defaultValue": {
+        "value": "gemini-3.5-flash-lite"
+      },
+      "valueType": "STRING",
+      "description": "Cloud fallback model when on-device Gemini Nano is unavailable"
+    },
+    "zeroleak_sensitivity": {
+      "defaultValue": {
+        "value": "standard"
+      },
+      "valueType": "STRING",
+      "description": "Local PII detection sensitivity level (standard | strict)"
+    },
+    "zeroleak_enable_mosaic_audit": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Feature flag enabling opt-in Step 2 Cloud Mosaic Audit"
+    }
+  }
+}
