@@ -21,8 +21,16 @@ function summarizeAmountBucket(raw: string): string {
 
   // Tight, useful band without exposing exact figure
   if (val < 1_000) return `~hundreds ${currency}`;
-  const low = Math.max(1, Math.floor(val * 0.85 / 1000));
-  const high = Math.max(low + 1, Math.ceil(val * 1.15 / 1000));
+  if (val >= 1_000_000_000) {
+    const b = (val / 1_000_000_000).toFixed(1);
+    return `~${b}B ${currency} range`;
+  }
+  if (val >= 1_000_000) {
+    const m = (val / 1_000_000).toFixed(1);
+    return `~${m}M ${currency} range`;
+  }
+  const low = Math.max(1, Math.floor((val * 0.85) / 1000));
+  const high = Math.max(low + 1, Math.ceil((val * 1.15) / 1000));
   return `~${low}k-${high}k ${currency} range`;
 }
 
@@ -90,7 +98,16 @@ const ORG_CUE_RE =
   /\b(?:at|in|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
 
 const SALARY_AMOUNT_RE =
-  /\b(?:salary|pay|ctc|stipend|wage|compensation|budget|invoice|fee|price|bonus|rent|making|earns?)\s+(?:is|of|around|about|:|=)?\s*(\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?)\b/gi;
+  /\b(?:salary|pay|ctc|stipend|wage|compensation|budget|invoice|fee|price|bonus|rent|making|earns?|income|worth)\b\s*(?:is|of|around|about|:|=|-|–)?\s*(\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?)\b/gi;
+
+const LABELED_ORG_RE =
+  /\b(?:company|org|organization|employer|client|firm|brand|startup|vendor)\b\s*(?:is|:|=|-|–)\s*([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/gi;
+
+const LABELED_PERSON_RE =
+  /\b(?:name|person|employee|candidate|manager|boss|contact)\b\s*(?:is|:|=|-|–)\s*([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/gi;
+
+const LABELED_LOCATION_RE =
+  /\b(?:city|location|address|office|branch)\b\s*(?:is|:|=|-|–)\s*([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/gi;
 
 /**
  * Deterministic 0ms local scanner that catches structured PII, financial figures,
@@ -101,11 +118,41 @@ export function runLocalRegexAndWatchlist(
   customRules: CustomRule[] = []
 ): LeakCandidate[] {
   const candidates: LeakCandidate[] = [];
+  const claimedAsAmount = new Set<string>();
+
+  // Run salary/payment detection FIRST so "salary -1000000000" is never misclassified as PHONE
+  for (const match of text.matchAll(SALARY_AMOUNT_RE)) {
+    const val = match[1]?.trim();
+    if (val) {
+      claimedAsAmount.add(val);
+      candidates.push({
+        original: val,
+        category: 'AMOUNT',
+        reason: 'Salary or payment figure detected locally',
+        contextHint: summarizeAmountBucket(val),
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
 
   for (const def of LOCAL_PATTERNS) {
     const matches = text.match(def.regex);
     if (!matches) continue;
     for (const match of matches) {
+      if (def.category === 'PHONE') {
+        const cleanDigits = match.replace(/\D/g, '');
+        if (claimedAsAmount.has(match.trim()) || claimedAsAmount.has(cleanDigits)) {
+          continue;
+        }
+        // Skip obvious round powers of 10 like 1000000000 unless formatted with + or separators
+        if (/^10{8,}$/.test(match.trim())) {
+          continue;
+        }
+      }
+      if (def.category === 'AMOUNT') {
+        claimedAsAmount.add(match.trim());
+      }
       candidates.push({
         original: match,
         category: def.category,
@@ -117,14 +164,42 @@ export function runLocalRegexAndWatchlist(
     }
   }
 
-  for (const match of text.matchAll(SALARY_AMOUNT_RE)) {
+  for (const match of text.matchAll(LABELED_ORG_RE)) {
     const val = match[1]?.trim();
-    if (val) {
+    if (val && !NON_PII_CAPITALIZED.has(val)) {
       candidates.push({
         original: val,
-        category: 'AMOUNT',
-        reason: 'Salary or payment figure detected locally',
-        contextHint: summarizeAmountBucket(val),
+        category: 'ORG',
+        reason: 'Company / organization label detected locally',
+        contextHint: 'company / employer',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(LABELED_PERSON_RE)) {
+    const val = match[1]?.trim();
+    if (val && !NON_PII_CAPITALIZED.has(val)) {
+      candidates.push({
+        original: val,
+        category: 'PERSON',
+        reason: 'Person name label detected locally',
+        contextHint: 'individual contact',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(LABELED_LOCATION_RE)) {
+    const val = match[1]?.trim();
+    if (val && !NON_PII_CAPITALIZED.has(val)) {
+      candidates.push({
+        original: val,
+        category: 'LOCATION',
+        reason: 'Location label detected locally',
+        contextHint: 'city/region',
         source: 'local-regex',
         confidence: 'high',
       });

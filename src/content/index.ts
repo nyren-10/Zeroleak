@@ -81,18 +81,19 @@ function isEligibleInput(el: EventTarget | null): el is HTMLElement {
       el.offsetWidth > 180
     );
   }
-  if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+  if (el.isContentEditable || el.getAttribute('role') === 'textbox') {
     return true;
   }
-  const editableParent = el.closest('[contenteditable="true"]');
-  return editableParent instanceof HTMLElement;
+  return false;
 }
 
 function resolveEditableRoot(el: HTMLElement): HTMLElement {
   if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return el;
-  if (el.getAttribute('contenteditable') === 'true') return el;
-  const parent = el.closest('[contenteditable="true"]');
-  return parent instanceof HTMLElement ? parent : el;
+  let curr: HTMLElement = el;
+  while (curr.parentElement && curr.parentElement.isContentEditable) {
+    curr = curr.parentElement;
+  }
+  return curr;
 }
 
 function isElementVisible(el: HTMLElement): boolean {
@@ -119,21 +120,22 @@ function findBestEditable(preferred?: HTMLElement | null): HTMLElement | null {
 
   const candidates = Array.from(
     document.querySelectorAll<HTMLElement>(
-      '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea [contenteditable="true"], [contenteditable="true"], textarea'
+      '#prompt-textarea, div.ProseMirror, rich-textarea [contenteditable], [contenteditable], [role="textbox"], textarea'
     )
   ).filter((el) => !isZeroLeakUi(el) && isElementVisible(el));
 
   const nonEmpty = candidates.find((el) => readInputText(el).trim().length > 0);
-  if (nonEmpty) return nonEmpty;
-  return preferred || activeEditable || candidates[0] || null;
+  if (nonEmpty) return resolveEditableRoot(nonEmpty);
+  return preferred || activeEditable || (candidates[0] ? resolveEditableRoot(candidates[0]) : null);
 }
 
 function readInputText(el: HTMLElement | null): string {
   if (!el) return '';
-  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
-    return el.value;
-  }
-  return el.innerText || el.textContent || '';
+  const raw =
+    el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
+      ? el.value
+      : el.innerText || el.textContent || '';
+  return raw.replace(/[\u200B-\u200D\uFEFF]/g, '');
 }
 
 function writeInputText(el: HTMLElement, newText: string): void {
@@ -209,37 +211,39 @@ function findSendButtonNear(editable: HTMLElement | null): HTMLElement | null {
 }
 
 function triggerProgrammaticSubmit(editable: HTMLElement | null) {
-  bypassNextSend = true;
+  // Give React/ProseMirror/Angular 100ms to flush the masked input state before clicking Send
   window.setTimeout(() => {
-    bypassNextSend = false;
-  }, 900);
-
-  // Give React/ProseMirror/Angular 90ms to flush the masked input state before clicking Send
-  window.setTimeout(() => {
-    const btn = findSendButtonNear(editable);
-    if (btn) {
-      btn.click();
-      return;
-    }
-
-    if (editable) {
-      const form = editable.closest('form');
-      if (form) {
-        form.requestSubmit();
+    bypassNextSend = true;
+    try {
+      const btn = findSendButtonNear(editable);
+      if (btn) {
+        btn.click();
         return;
       }
-      editable.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true,
-        })
-      );
+
+      if (editable) {
+        const form = editable.closest('form');
+        if (form) {
+          form.requestSubmit();
+          return;
+        }
+        editable.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      }
+    } finally {
+      window.setTimeout(() => {
+        bypassNextSend = false;
+      }, 150);
     }
-  }, 90);
+  }, 100);
 }
 
 function removeInterceptCard() {
@@ -563,7 +567,36 @@ function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean 
   return false;
 }
 
+function findEditableNearButton(btn: HTMLElement): HTMLElement | null {
+  let parent: HTMLElement | null = btn.parentElement;
+  for (let i = 0; i < 7 && parent; i++) {
+    const inside = Array.from(
+      parent.querySelectorAll<HTMLElement>(
+        '#prompt-textarea, div.ProseMirror, rich-textarea [contenteditable], [contenteditable], [role="textbox"], textarea'
+      )
+    ).filter((el) => !isZeroLeakUi(el) && isElementVisible(el));
+    const nonEmpty = inside.find((el) => readInputText(el).trim().length > 0);
+    if (nonEmpty) return resolveEditableRoot(nonEmpty);
+    parent = parent.parentElement;
+  }
+  return null;
+}
+
 function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
+  // Never intercept buttons inside modals, dialogs, dropdown menus, nav bars, or headers
+  if (
+    btn.closest(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], nav, aside, header'
+    )
+  ) {
+    return false;
+  }
+
+  // Must belong to the same composer/form wrapper as the active prompt box
+  if (!isButtonNearEditable(btn, editable)) {
+    return false;
+  }
+
   const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`.toLowerCase();
   if (
     attrs.includes('mic') ||
@@ -575,7 +608,13 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     attrs.includes('tool') ||
     attrs.includes('model') ||
     attrs.includes('stop') ||
-    attrs.includes('cancel')
+    attrs.includes('cancel') ||
+    attrs.includes('delete') ||
+    attrs.includes('remove') ||
+    attrs.includes('close') ||
+    attrs.includes('copy') ||
+    attrs.includes('edit') ||
+    attrs.includes('share')
   ) {
     return false;
   }
@@ -588,68 +627,103 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     return true;
   }
   // Icon-only button in same composer wrapper on the right/bottom side
-  if (isButtonNearEditable(btn, editable)) {
-    const hasSvg = Boolean(btn.querySelector('svg, mat-icon'));
-    const txt = (btn.innerText || '').trim();
-    if (hasSvg && txt.length === 0) {
-      const btnRect = btn.getBoundingClientRect();
-      const edRect = editable.getBoundingClientRect();
-      return btnRect.left >= edRect.left + edRect.width * 0.45;
-    }
+  const hasSvg = Boolean(btn.querySelector('svg, mat-icon'));
+  const txt = (btn.innerText || '').trim();
+  if (hasSvg && txt.length === 0) {
+    const btnRect = btn.getBoundingClientRect();
+    const edRect = editable.getBoundingClientRect();
+    return btnRect.left >= edRect.left + edRect.width * 0.45;
   }
   return false;
 }
 
-document.addEventListener(
+let blockFollowUpClickUntil = 0;
+
+function findButtonFromEvent(e: Event): HTMLElement | null {
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  for (const node of path) {
+    if (node instanceof HTMLElement) {
+      if (node.tagName === 'BUTTON' || node.getAttribute('role') === 'button') {
+        return node;
+      }
+    }
+  }
+  const target = e.target instanceof HTMLElement ? e.target : null;
+  return target?.closest('button, [role="button"]') as HTMLElement | null;
+}
+
+function findEditableFromEvent(e: Event): HTMLElement | null {
+  const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  for (const node of path) {
+    if (isEligibleInput(node)) {
+      return resolveEditableRoot(node);
+    }
+  }
+  return null;
+}
+
+window.addEventListener(
   'keydown',
   (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    const rawTarget = e.target;
-    if (!isEligibleInput(rawTarget)) return;
-    const editable = findBestEditable(resolveEditableRoot(rawTarget));
+    if (e.isComposing) return;
+    const fromEvent = findEditableFromEvent(e);
+    const editable = findBestEditable(fromEvent);
     if (!editable) return;
-    activeEditable = editable;
+    if (fromEvent) activeEditable = editable;
+    // Only intercept Enter if focus is actually inside an eligible prompt input
+    if (!fromEvent && !editable.contains(document.activeElement)) return;
     tryInterceptPromptSubmission(e, editable);
   },
   true
 );
 
-document.addEventListener(
-  'click',
-  (e) => {
-    if (isZeroLeakUi(e.target)) return;
-    const target = e.target instanceof HTMLElement ? e.target : null;
-    const btn = target?.closest('button, [role="button"]');
-    if (!(btn instanceof HTMLElement)) return;
+function handlePointerOrClickSend(e: Event) {
+  if (isZeroLeakUi(e.target)) return;
+  if (e.type === 'click' && Date.now() < blockFollowUpClickUntil) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
 
-    const editable = findBestEditable();
-    if (!editable) return;
-    if (!isLikelySendButton(btn, editable)) return;
+  const btn = findButtonFromEvent(e);
+  if (!btn || isZeroLeakUi(btn)) return;
 
-    lastSubmitButton = btn;
-    tryInterceptPromptSubmission(e, editable);
-  },
-  true
-);
+  const editable = findEditableNearButton(btn) || findBestEditable();
+  if (!editable) return;
+  if (!isLikelySendButton(btn, editable)) return;
 
-document.addEventListener(
+  lastSubmitButton = btn;
+  const intercepted = tryInterceptPromptSubmission(e, editable);
+  if (intercepted && (e.type === 'pointerdown' || e.type === 'mousedown')) {
+    blockFollowUpClickUntil = Date.now() + 800;
+  }
+}
+
+window.addEventListener('pointerdown', handlePointerOrClickSend, true);
+window.addEventListener('mousedown', handlePointerOrClickSend, true);
+window.addEventListener('click', handlePointerOrClickSend, true);
+
+window.addEventListener(
   'submit',
   (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : null;
     if (!form || isZeroLeakUi(form)) return;
+    if (form.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return;
     const innerEditable = form.querySelector<HTMLElement>(
-      'textarea, [contenteditable="true"], input[type="text"]'
+      'textarea, [contenteditable], [role="textbox"], input[type="text"]'
     );
+    if (!innerEditable) return;
     const editable = findBestEditable(innerEditable);
-    if (!editable) return;
+    if (!editable || !form.contains(editable)) return;
     tryInterceptPromptSubmission(e, editable);
   },
   true
 );
 
-function handleInputActivity(target: EventTarget | null) {
-  if (!isEligibleInput(target)) return;
-  activeEditable = resolveEditableRoot(target);
+function processEditableActivity(editable: HTMLElement | null) {
+  if (!editable) return;
+  activeEditable = editable;
   const text = readInputText(activeEditable);
   const quickHits = text.trim() ? runLocalRegexAndWatchlist(text, customRules) : [];
   createOrUpdatePill(quickHits.length, text.trim().length > 0);
@@ -660,7 +734,6 @@ function handleInputActivity(target: EventTarget | null) {
     const latestText = readInputText(activeEditable).trim();
     if (!latestText || latestText.length < 12) return;
 
-    // Silently warm up Firebase AI Logic hybrid scan in background while user finishes typing
     chrome.runtime
       .sendMessage({
         type: 'RUN_STEP1_HYBRID',
@@ -673,12 +746,17 @@ function handleInputActivity(target: EventTarget | null) {
   }, 350);
 }
 
-document.addEventListener('focusin', (e) => handleInputActivity(e.target), true);
-document.addEventListener('input', (e) => handleInputActivity(e.target), true);
-document.addEventListener(
+function handleInputActivity(e: Event) {
+  processEditableActivity(findEditableFromEvent(e));
+}
+
+window.addEventListener('focusin', handleInputActivity, true);
+window.addEventListener('input', handleInputActivity, true);
+window.addEventListener(
   'paste',
   (e) => {
-    window.setTimeout(() => handleInputActivity(e.target), 50);
+    const editable = findEditableFromEvent(e);
+    window.setTimeout(() => processEditableActivity(editable), 50);
   },
   true
 );
@@ -720,6 +798,74 @@ function getRestoreContainers(): HTMLElement[] {
 let lastRestoreSignature = '';
 let lastRestoreLoggedAt = 0;
 
+function escapeRegExpLocal(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function restoreSplitTextNodesInElement(
+  el: HTMLElement,
+  entries: Array<[string, string]>,
+  restoredItemsMap: Map<string, { placeholder: string; original: string; restoredAt: number }>
+): number {
+  let count = 0;
+
+  for (let pass = 0; pass < 25; pass++) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const segments: Array<{ node: Text; start: number; end: number }> = [];
+    let fullText = '';
+    let n = walker.nextNode();
+    while (n) {
+      if (n instanceof Text && !isInsideEditableOrUi(n)) {
+        const val = n.nodeValue || '';
+        if (val.length > 0) {
+          segments.push({ node: n, start: fullText.length, end: fullText.length + val.length });
+          fullText += val;
+        }
+      }
+      n = walker.nextNode();
+    }
+
+    if (!fullText.includes('[')) break;
+
+    let replacedThisPass = false;
+    for (const [placeholder, original] of entries) {
+      const regex = new RegExp(escapeRegExpLocal(placeholder), 'i');
+      const match = regex.exec(fullText);
+      if (!match) continue;
+
+      const mStart = match.index;
+      const mEnd = mStart + match[0].length;
+      const overlapping = segments.filter((s) => s.end > mStart && s.start < mEnd);
+      if (overlapping.length === 0) continue;
+
+      overlapping.forEach((seg, idx) => {
+        const curVal = seg.node.nodeValue || '';
+        const localStart = Math.max(0, mStart - seg.start);
+        const localEnd = Math.min(curVal.length, mEnd - seg.start);
+
+        if (idx === 0 && overlapping.length === 1) {
+          seg.node.nodeValue = curVal.slice(0, localStart) + original + curVal.slice(localEnd);
+        } else if (idx === 0) {
+          seg.node.nodeValue = curVal.slice(0, localStart) + original;
+        } else if (idx === overlapping.length - 1) {
+          seg.node.nodeValue = curVal.slice(localEnd);
+        } else {
+          seg.node.nodeValue = '';
+        }
+      });
+
+      count += 1;
+      restoredItemsMap.set(original, { placeholder, original, restoredAt: Date.now() });
+      replacedThisPass = true;
+      break;
+    }
+
+    if (!replacedThisPass) break;
+  }
+
+  return count;
+}
+
 function runRestorePass() {
   if (isRestoringDom) return;
   if (Object.keys(tokenMap).length === 0 || !document.body) return;
@@ -736,9 +882,11 @@ function runRestorePass() {
 
   try {
     const nodesToUpdate: Array<{ node: Text; newValue: string }> = [];
+    const entries = Object.entries(tokenMap).sort((a, b) => b[0].length - a[0].length);
 
     for (const root of containers) {
       if (isInsideEditableOrUi(root)) continue;
+      // Pass 1: fast single-node replacement
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let current = walker.nextNode();
       while (current) {
@@ -763,6 +911,21 @@ function runRestorePass() {
 
     for (const item of nodesToUpdate) {
       item.node.nodeValue = item.newValue;
+    }
+
+    // Pass 2: stitch across split <span> nodes (e.g. ChatGPT <pre><code> blocks)
+    for (const root of containers) {
+      if (isInsideEditableOrUi(root)) continue;
+      const blocks = Array.from(
+        root.querySelectorAll<HTMLElement>('pre, code, p, li, td, th, blockquote')
+      );
+      const targets = blocks.length > 0 ? blocks : [root];
+      for (const block of targets) {
+        if (isInsideEditableOrUi(block)) continue;
+        if ((block.textContent || '').includes('[')) {
+          totalRestored += restoreSplitTextNodesInElement(block, entries, restoredItemsMap);
+        }
+      }
     }
 
     if (totalRestored > 0) {
