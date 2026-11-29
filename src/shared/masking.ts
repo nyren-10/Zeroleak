@@ -1,9 +1,10 @@
-import type { DetectedLeak, LeakCategory } from './types';
+import type { DetectedLeak, LeakCategory, MaskingStyle, RestoredLogItem } from './types';
 
 export interface LeakCandidate {
   original: string;
   category: LeakCategory;
   reason: string;
+  contextHint?: string;
   source: DetectedLeak['source'];
   confidence: DetectedLeak['confidence'];
 }
@@ -23,13 +24,36 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function getNextCategoryIndex(
+  prefix: string,
+  existingTokenMap: Record<string, string>,
+  counters: Record<string, number>
+): number {
+  if (counters[prefix] === undefined) {
+    let maxIdx = 0;
+    const re = new RegExp(`^\\[${prefix}_(\\d+)(?:\\s*\\([^\\]]*\\))?\\]$`);
+    for (const key of Object.keys(existingTokenMap)) {
+      const m = key.match(re);
+      if (m) {
+        maxIdx = Math.max(maxIdx, Number(m[1]));
+      }
+    }
+    counters[prefix] = maxIdx;
+  }
+  counters[prefix] += 1;
+  return counters[prefix];
+}
+
 /**
- * Deduplicates overlapping candidates, assigns sequential placeholders like [PERSON_1],
- * and returns the masked text alongside the reversible local-only tokenMap.
+ * Deduplicates overlapping candidates, assigns sequential non-colliding placeholders
+ * (preserving existing mappings across multi-turn chats), and optionally embeds a
+ * safe context hint so external LLMs still produce high-relevance output.
  */
 export function buildMaskedPrompt(
   originalPrompt: string,
-  candidates: LeakCandidate[]
+  candidates: LeakCandidate[],
+  existingTokenMap: Record<string, string> = {},
+  maskingStyle: MaskingStyle = 'exact'
 ): {
   maskedPrompt: string;
   leaks: DetectedLeak[];
@@ -43,26 +67,35 @@ export function buildMaskedPrompt(
     };
   }
 
-  // Deduplicate by lowercase original string, preferring longer matches and regex/custom high-confidence
+  // Map lowercase original -> existing placeholder base if already vaulted
+  const existingByOriginal = new Map<string, string>();
+  for (const [ph, orig] of Object.entries(existingTokenMap)) {
+    existingByOriginal.set(orig.toLowerCase(), ph);
+  }
+
   const uniqueMap = new Map<string, LeakCandidate>();
   for (const c of candidates) {
     const trimmed = c.original.trim();
     if (trimmed.length < 2) continue;
-    // Ignore placeholders if text already contains them
-    if (/^\[[A-Z]+_\d+\]$/.test(trimmed)) continue;
-    // Only keep candidates that actually exist in the prompt
+    if (/^\[[A-Z]+_\d+(?:\s*\([^\]]*\))?\]$/.test(trimmed)) continue;
     if (!originalPrompt.includes(trimmed)) continue;
 
     const key = trimmed.toLowerCase();
     const existing = uniqueMap.get(key);
     if (!existing) {
       uniqueMap.set(key, { ...c, original: trimmed });
-    } else if (c.source === 'custom-watchlist' || c.source === 'local-regex') {
-      uniqueMap.set(key, { ...c, original: trimmed });
+    } else {
+      // Preserve any contextHint while favoring deterministic sources
+      const mergedHint = existing.contextHint || c.contextHint;
+      const preferNew = c.source === 'custom-watchlist' || c.source === 'local-regex';
+      uniqueMap.set(key, {
+        ...(preferNew ? c : existing),
+        original: trimmed,
+        contextHint: mergedHint,
+      });
     }
   }
 
-  // Sort longest-first so "Infotech Pvt Ltd" is matched before "Infotech"
   const sorted = Array.from(uniqueMap.values()).sort(
     (a, b) => b.original.length - a.original.length
   );
@@ -72,7 +105,6 @@ export function buildMaskedPrompt(
   const tokenMap: Record<string, string> = {};
   let maskedPrompt = originalPrompt;
 
-  // Replace using temporary unique markers first so one replacement never triggers inside another
   const tempAssignments: Array<{ marker: string; placeholder: string }> = [];
 
   sorted.forEach((candidate, idx) => {
@@ -80,20 +112,40 @@ export function buildMaskedPrompt(
     if (!pattern.test(maskedPrompt)) return;
 
     const prefix = CATEGORY_PREFIX[candidate.category] || 'SECRET';
-    counters[prefix] = (counters[prefix] || 0) + 1;
-    const placeholder = `[${prefix}_${counters[prefix]}]`;
-    const marker = `__ZEROLEAK_TOK_${idx}_${Date.now()}__`;
+    const reused = existingByOriginal.get(candidate.original.toLowerCase());
+    let baseToken: string;
 
+    if (reused) {
+      // Strip any previous parenthetical hint to normalize base tag
+      baseToken = reused.replace(/\s*\([^)]*\)\]/, ']');
+    } else {
+      const nextNum = getNextCategoryIndex(prefix, existingTokenMap, counters);
+      baseToken = `[${prefix}_${nextNum}]`;
+    }
+
+    const cleanHint = candidate.contextHint?.replace(/[\[\]()]/g, '').trim();
+    const placeholder =
+      maskingStyle === 'context-rich' && cleanHint
+        ? `${baseToken.slice(0, -1)} (${cleanHint})]`
+        : baseToken;
+
+    const marker = `__ZEROLEAK_TOK_${idx}_${Date.now()}__`;
     maskedPrompt = maskedPrompt.replace(pattern, marker);
     tempAssignments.push({ marker, placeholder });
 
+    // Store both full placeholder and baseToken in tokenMap so Step 3 restores either!
     tokenMap[placeholder] = candidate.original;
+    if (placeholder !== baseToken) {
+      tokenMap[baseToken] = candidate.original;
+    }
+
     leaks.push({
-      id: `${prefix.toLowerCase()}-${counters[prefix]}-${idx}`,
+      id: `${prefix.toLowerCase()}-${idx}`,
       original: candidate.original,
       placeholder,
       category: candidate.category,
       reason: candidate.reason,
+      contextHint: cleanHint,
       source: candidate.source,
       confidence: candidate.confidence,
     });
@@ -107,25 +159,35 @@ export function buildMaskedPrompt(
 }
 
 /**
- * Restores masked placeholders back into their original words locally.
+ * Restores masked placeholders (both exact [PERSON_1] and context-rich [PERSON_1 (hint)])
+ * back into their original words locally.
  */
 export function restoreOriginalWords(
   text: string,
   tokenMap: Record<string, string>
-): { restoredText: string; restoredCount: number } {
+): { restoredText: string; restoredCount: number; restoredItems: RestoredLogItem[] } {
   let restoredText = text;
   let restoredCount = 0;
+  const restoredItems: RestoredLogItem[] = [];
 
-  for (const [placeholder, original] of Object.entries(tokenMap)) {
+  // Longest keys first so [ORG_1 (IT firm)] is matched before [ORG_1]
+  const entries = Object.entries(tokenMap).sort((a, b) => b[0].length - a[0].length);
+
+  for (const [placeholder, original] of entries) {
     const regex = new RegExp(escapeRegExp(placeholder), 'gi');
     const matches = restoredText.match(regex);
     if (matches && matches.length > 0) {
       restoredCount += matches.length;
       restoredText = restoredText.replace(regex, original);
+      restoredItems.push({
+        placeholder,
+        original,
+        restoredAt: Date.now(),
+      });
     }
   }
 
-  return { restoredText, restoredCount };
+  return { restoredText, restoredCount, restoredItems };
 }
 
 /**
@@ -136,8 +198,17 @@ export function verifyTokensPreserved(
   tokenMap: Record<string, string>
 ): { tokensPreserved: boolean; missingTokens: string[] } {
   const missingTokens: string[] = [];
-  for (const placeholder of Object.keys(tokenMap)) {
-    if (!rewrittenText.includes(placeholder)) {
+  // Only require the canonical placeholder keys (prefer longest form per original value)
+  const requiredByOriginal = new Map<string, string>();
+  for (const [ph, orig] of Object.entries(tokenMap)) {
+    const prev = requiredByOriginal.get(orig);
+    if (!prev || ph.length > prev.length) {
+      requiredByOriginal.set(orig, ph);
+    }
+  }
+  for (const placeholder of requiredByOriginal.values()) {
+    const baseTag = placeholder.replace(/\s*\([^)]*\)\]/, ']');
+    if (!rewrittenText.includes(placeholder) && !rewrittenText.includes(baseTag)) {
       missingTokens.push(placeholder);
     }
   }

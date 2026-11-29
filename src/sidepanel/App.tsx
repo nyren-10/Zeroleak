@@ -35,14 +35,17 @@ import {
   saveUserWatchlist,
   subscribeAuth,
 } from '../firebase/services';
+import { buildMaskedPrompt } from '../shared/masking';
 import type {
   CloudAuditResult,
   CustomRule,
   ExtensionMessage,
   LeakCategory,
   LocalScanResult,
+  MaskingStyle,
   ProtectionStats,
   RemotePolicyConfig,
+  RestoredLogItem,
 } from '../shared/types';
 
 type TabId = 'shield' | 'watchlist' | 'settings';
@@ -55,12 +58,14 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [isAuditing, setIsAuditing] = useState(false);
   const [forceOfflineOnly, setForceOfflineOnly] = useState(false);
+  const [maskingStyle, setMaskingStyle] = useState<MaskingStyle>('context-rich');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [nanoState, setNanoState] = useState<string>('checking...');
   const [warmupPct, setWarmupPct] = useState<number | null>(null);
   const [activeTokenMap, setActiveTokenMap] = useState<Record<string, string>>({});
+  const [restoredLog, setRestoredLog] = useState<RestoredLogItem[]>([]);
 
   const [user, setUser] = useState<User | null>(null);
   const [authEmail, setAuthEmail] = useState('');
@@ -80,9 +85,13 @@ export default function App() {
   const policyRef = useRef(policy);
   const rulesRef = useRef(customRules);
   const offlineRef = useRef(forceOfflineOnly);
+  const tokenMapRef = useRef(activeTokenMap);
+  const styleRef = useRef(maskingStyle);
   policyRef.current = policy;
   rulesRef.current = customRules;
   offlineRef.current = forceOfflineOnly;
+  tokenMapRef.current = activeTokenMap;
+  styleRef.current = maskingStyle;
 
   const persistStats = useCallback(
     (deltas: Partial<ProtectionStats>) => {
@@ -118,9 +127,13 @@ export default function App() {
           trimmed,
           rulesRef.current,
           policyRef.current,
-          offlineRef.current
+          offlineRef.current,
+          tokenMapRef.current,
+          styleRef.current
         );
         setScanResult(result);
+        chrome.storage?.local?.set({ zeroleak_latest_scan: result });
+
         if (result.engine.mode === 'on-device') {
           persistStats({ onDeviceScans: 1 });
         }
@@ -157,9 +170,20 @@ export default function App() {
         'zeroleak_token_map',
         'zeroleak_custom_rules',
         'zeroleak_stats',
+        'zeroleak_masking_style',
       ])
       .then((res) => {
-        if (res.zeroleak_token_map) setActiveTokenMap(res.zeroleak_token_map);
+        if (res.zeroleak_token_map) {
+          setActiveTokenMap(res.zeroleak_token_map);
+          tokenMapRef.current = res.zeroleak_token_map;
+        }
+        if (
+          res.zeroleak_masking_style === 'exact' ||
+          res.zeroleak_masking_style === 'context-rich'
+        ) {
+          setMaskingStyle(res.zeroleak_masking_style);
+          styleRef.current = res.zeroleak_masking_style;
+        }
         if (Array.isArray(res.zeroleak_custom_rules)) {
           setCustomRules(res.zeroleak_custom_rules);
         }
@@ -212,6 +236,9 @@ export default function App() {
           ...prev,
           responsesRestored: prev.responsesRestored + message.count,
         }));
+        if (message.items && message.items.length > 0) {
+          setRestoredLog((prev) => [...message.items!, ...prev].slice(0, 6));
+        }
       }
       if (message.type === 'STATS_DELTA') {
         chrome.storage?.local?.get(['zeroleak_stats', 'zeroleak_token_map']).then((res) => {
@@ -224,21 +251,61 @@ export default function App() {
     return () => chrome.runtime.onMessage.removeListener(listener);
   }, [runLiveScan]);
 
+  const handleToggleMaskingStyle = (nextStyle: MaskingStyle) => {
+    setMaskingStyle(nextStyle);
+    styleRef.current = nextStyle;
+    chrome.storage?.local?.set({ zeroleak_masking_style: nextStyle });
+    if (scanResult) {
+      const rebuilt = buildMaskedPrompt(
+        scanResult.originalPrompt,
+        scanResult.leaks.map((l) => ({
+          original: l.original,
+          category: l.category,
+          reason: l.reason,
+          contextHint: l.contextHint,
+          source: l.source,
+          confidence: l.confidence,
+        })),
+        activeTokenMap,
+        nextStyle
+      );
+      const updated: LocalScanResult = {
+        ...scanResult,
+        maskedPrompt: rebuilt.maskedPrompt,
+        leaks: rebuilt.leaks,
+        tokenMap: rebuilt.tokenMap,
+        maskingStyle: nextStyle,
+      };
+      setScanResult(updated);
+      setCloudAudit(null);
+      chrome.storage?.local?.set({ zeroleak_latest_scan: updated });
+    }
+  };
+
   const handleDismissLeak = (leakId: string) => {
     if (!scanResult) return;
     const remaining = scanResult.leaks.filter((l) => l.id !== leakId);
-    let rebuiltMasked = scanResult.originalPrompt;
-    const newTokenMap: Record<string, string> = {};
-    for (const leak of remaining) {
-      rebuiltMasked = rebuiltMasked.split(leak.original).join(leak.placeholder);
-      newTokenMap[leak.placeholder] = leak.original;
-    }
-    setScanResult({
+    const rebuilt = buildMaskedPrompt(
+      scanResult.originalPrompt,
+      remaining.map((l) => ({
+        original: l.original,
+        category: l.category,
+        reason: l.reason,
+        contextHint: l.contextHint,
+        source: l.source,
+        confidence: l.confidence,
+      })),
+      activeTokenMap,
+      maskingStyle
+    );
+    const updated: LocalScanResult = {
       ...scanResult,
-      leaks: remaining,
-      maskedPrompt: rebuiltMasked,
-      tokenMap: newTokenMap,
-    });
+      leaks: rebuilt.leaks,
+      maskedPrompt: rebuilt.maskedPrompt,
+      tokenMap: rebuilt.tokenMap,
+    };
+    setScanResult(updated);
+    chrome.storage?.local?.set({ zeroleak_latest_scan: updated });
   };
 
   const handleApplyAndSend = async (
@@ -253,7 +320,7 @@ export default function App() {
 
     persistStats({
       totalPromptsProtected: 1,
-      totalSecretsMasked: Object.keys(tokenMapToStore).length,
+      totalSecretsMasked: scanResult?.leaks.length || 0,
     });
 
     try {
@@ -336,13 +403,15 @@ export default function App() {
 
   const handleClearVault = async () => {
     setActiveTokenMap({});
+    setRestoredLog([]);
     await chrome.storage?.local?.set({ zeroleak_token_map: {} });
     setStatusBanner('Local restoration vault cleared.');
   };
 
+  const armedUniqueSecrets = new Set(Object.values(activeTokenMap)).size;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Compact Header */}
       <header className="border-b border-slate-800/80 bg-slate-900/80 px-4 py-3 backdrop-blur">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -424,6 +493,42 @@ export default function App() {
 
         {tab === 'shield' && (
           <>
+            {/* Masking Mode Selector */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-300">Masking Style</span>
+                <span className="text-slate-500">
+                  {maskingStyle === 'context-rich'
+                    ? 'Keeps domain/scale hints for smarter LLM answers'
+                    : 'Pure tokens (best for exact emails & code)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleToggleMaskingStyle('context-rich')}
+                  className={`rounded-lg py-1.5 px-2 text-[11px] font-semibold border transition ${
+                    maskingStyle === 'context-rich'
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  Context-Rich (Recommended)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleMaskingStyle('exact')}
+                  className={`rounded-lg py-1.5 px-2 text-[11px] font-semibold border transition ${
+                    maskingStyle === 'exact'
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  Exact Tokens Only
+                </button>
+              </div>
+            </div>
+
             {!scanResult && !isScanning ? (
               <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-center space-y-3">
                 <div className="mx-auto h-10 w-10 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
@@ -435,8 +540,8 @@ export default function App() {
                   </h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     Type directly in <strong>ChatGPT, Claude, Gemini</strong>, or any chatbox.
-                    ZeroLeak automatically pauses sends with sensitive details, masks them
-                    locally, and restores replies on your screen.
+                    ZeroLeak intercepts leaks before sending, preserves safe context so answers
+                    stay smart, and restores replies on your screen.
                   </p>
                 </div>
                 <a
@@ -450,7 +555,6 @@ export default function App() {
               </section>
             ) : (
               <>
-                {/* STEP 1: Live Intercepted Inspection */}
                 <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
@@ -497,11 +601,11 @@ export default function App() {
                             >
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-semibold text-rose-300 truncate max-w-[110px]">
+                                  <span className="font-semibold text-rose-300 truncate max-w-[95px]">
                                     {leak.original}
                                   </span>
                                   <span className="text-slate-500">→</span>
-                                  <code className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-mono text-emerald-300">
+                                  <code className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-mono text-emerald-300 break-all">
                                     {leak.placeholder}
                                   </code>
                                 </div>
@@ -543,7 +647,6 @@ export default function App() {
                   )}
                 </section>
 
-                {/* STEP 2: Consent Gate for Cloud Audit & Rewrite */}
                 {scanResult && policy.enableMosaicAudit && (
                   <section className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between">
@@ -555,7 +658,7 @@ export default function App() {
 
                     <p className="text-[11px] text-slate-300 leading-relaxed">
                       Send <strong>only the masked placeholders</strong> to Cloud Gemini to
-                      check for indirect clues and polish phrasing?
+                      check for indirect clues and optimize phrasing for maximum LLM accuracy?
                     </p>
 
                     <button
@@ -620,24 +723,44 @@ export default function App() {
               </>
             )}
 
-            {/* Compact Step 3 Armed Status Footer */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/40 px-3.5 py-2.5 flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1.5 text-purple-300 font-medium">
-                <Unlock className="w-3.5 h-3.5" />
-                {Object.keys(activeTokenMap).length > 0
-                  ? `${Object.keys(activeTokenMap).length} secret(s) armed for auto-restore`
-                  : 'Auto-restore ready for LLM replies'}
-              </span>
-              {Object.keys(activeTokenMap).length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearVault}
-                  className="text-[11px] text-slate-400 hover:text-rose-300"
-                >
-                  Clear
-                </button>
+            {/* Step 3 Armed Status + Live Restored Log */}
+            <section className="rounded-xl border border-slate-800 bg-slate-900/40 px-3.5 py-2.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 text-purple-300 font-medium">
+                  <Unlock className="w-3.5 h-3.5" />
+                  {armedUniqueSecrets > 0
+                    ? `${armedUniqueSecrets} secret(s) armed for auto-restore`
+                    : 'Auto-restore ready for LLM replies'}
+                </span>
+                {armedUniqueSecrets > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearVault}
+                    className="text-[11px] text-slate-400 hover:text-rose-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {restoredLog.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-800/80 space-y-1">
+                  <span className="text-[10px] uppercase tracking-wider text-purple-400 font-semibold">
+                    Recently Restored Locally
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {restoredLog.map((item, idx) => (
+                      <span
+                        key={`${item.original}-${idx}`}
+                        className="rounded-md bg-purple-500/15 border border-purple-500/30 px-2 py-0.5 text-[10px] text-purple-200"
+                      >
+                        {item.placeholder} → <strong>{item.original}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               )}
-            </div>
+            </section>
           </>
         )}
 

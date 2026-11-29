@@ -1,22 +1,38 @@
 import { runLocalRegexAndWatchlist } from '../ai/localRegex';
 import { buildMaskedPrompt, restoreOriginalWords } from '../shared/masking';
-import type { CustomRule, DetectedLeak, ExtensionMessage } from '../shared/types';
+import type {
+  CustomRule,
+  DetectedLeak,
+  ExtensionMessage,
+  LocalScanResult,
+  MaskingStyle,
+} from '../shared/types';
 
 let activeEditable: HTMLElement | null = null;
 let lastSubmitButton: HTMLElement | null = null;
 let tokenMap: Record<string, string> = {};
 let customRules: CustomRule[] = [];
+let maskingStyle: MaskingStyle = 'context-rich';
+let latestScanCache: LocalScanResult | null = null;
 let scanDebounce: number | undefined;
 let restoreDebounce: number | undefined;
 let isRestoringDom = false;
 let bypassNextSend = false;
 
-// Load persisted local-only token map & custom rules
 chrome.storage.local
-  .get(['zeroleak_token_map', 'zeroleak_custom_rules'])
+  .get([
+    'zeroleak_token_map',
+    'zeroleak_custom_rules',
+    'zeroleak_masking_style',
+    'zeroleak_latest_scan',
+  ])
   .then((res) => {
     if (res.zeroleak_token_map) tokenMap = res.zeroleak_token_map;
     if (Array.isArray(res.zeroleak_custom_rules)) customRules = res.zeroleak_custom_rules;
+    if (res.zeroleak_masking_style === 'exact' || res.zeroleak_masking_style === 'context-rich') {
+      maskingStyle = res.zeroleak_masking_style;
+    }
+    if (res.zeroleak_latest_scan) latestScanCache = res.zeroleak_latest_scan;
   })
   .catch(() => {});
 
@@ -28,6 +44,15 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
   if (Array.isArray(changes.zeroleak_custom_rules?.newValue)) {
     customRules = changes.zeroleak_custom_rules.newValue;
+  }
+  if (
+    changes.zeroleak_masking_style?.newValue === 'exact' ||
+    changes.zeroleak_masking_style?.newValue === 'context-rich'
+  ) {
+    maskingStyle = changes.zeroleak_masking_style.newValue;
+  }
+  if (changes.zeroleak_latest_scan?.newValue) {
+    latestScanCache = changes.zeroleak_latest_scan.newValue;
   }
 });
 
@@ -185,12 +210,21 @@ function removeInterceptCard() {
   document.getElementById('zeroleak-intercept-card')?.remove();
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function showInterceptCard(
   editable: HTMLElement,
   originalText: string,
   maskedText: string,
   leaks: DetectedLeak[],
-  newTokenMap: Record<string, string>
+  newTokenMap: Record<string, string>,
+  engineLabel: string
 ) {
   removeInterceptCard();
 
@@ -200,7 +234,7 @@ function showInterceptCard(
     position: 'fixed',
     bottom: '70px',
     right: '20px',
-    width: '360px',
+    width: '375px',
     maxWidth: 'calc(100vw - 32px)',
     zIndex: '2147483647',
     borderRadius: '14px',
@@ -225,7 +259,7 @@ function showInterceptCard(
       <span style="display:inline-flex;width:10px;height:10px;border-radius:50%;background:#f59e0b;"></span>
       <strong style="font-size:13px;color:#fef3c7;">ZeroLeak Paused Send</strong>
     </div>
-    <span style="font-size:11px;color:#94a3b8;">${leaks.length} secret${leaks.length > 1 ? 's' : ''} flagged locally</span>
+    <span style="font-size:10px;color:#6ee7b7;background:rgba(16,185,129,0.12);padding:2px 7px;border-radius:999px;border:1px solid rgba(16,185,129,0.3);">${escapeHtml(engineLabel)}</span>
   `;
 
   const chipsWrap = document.createElement('div');
@@ -258,7 +292,7 @@ function showInterceptCard(
     borderRadius: '8px',
     padding: '8px 10px',
     color: '#a7f3d0',
-    maxHeight: '84px',
+    maxHeight: '90px',
     overflowY: 'auto',
     marginBottom: '10px',
     whiteSpace: 'pre-wrap',
@@ -274,7 +308,7 @@ function showInterceptCard(
 
   const maskSendBtn = document.createElement('button');
   maskSendBtn.type = 'button';
-  maskSendBtn.textContent = `Mask & Send Now (100% Local)`;
+  maskSendBtn.textContent = `Mask & Send Now (${maskingStyle === 'context-rich' ? 'Context-Rich' : 'Exact'})`;
   Object.assign(maskSendBtn.style, {
     width: '100%',
     padding: '8px 12px',
@@ -373,14 +407,6 @@ function showInterceptCard(
   document.documentElement.appendChild(card);
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 function createOrUpdatePill(quickCount: number, hasText: boolean) {
   let pill = document.getElementById('zeroleak-floating-pill') as HTMLButtonElement | null;
   if (!pill) {
@@ -477,13 +503,36 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
   const text = readInputText(editable).trim();
   if (!text) return false;
 
+  // Prefer the richer Gemini Nano scan if the Side Panel already scanned this exact draft
+  if (
+    latestScanCache &&
+    latestScanCache.originalPrompt.trim() === text &&
+    latestScanCache.leaks.length > 0
+  ) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    showInterceptCard(
+      editable,
+      text,
+      latestScanCache.maskedPrompt,
+      latestScanCache.leaks,
+      latestScanCache.tokenMap,
+      latestScanCache.engine.modelLabel
+    );
+    return true;
+  }
+
   const candidates = runLocalRegexAndWatchlist(text, customRules);
   if (candidates.length === 0) return false;
 
-  const { maskedPrompt, leaks, tokenMap: newMap } = buildMaskedPrompt(text, candidates);
+  const { maskedPrompt, leaks, tokenMap: newMap } = buildMaskedPrompt(
+    text,
+    candidates,
+    tokenMap,
+    maskingStyle
+  );
   if (leaks.length === 0 || maskedPrompt === text) return false;
 
-  // Block original send BEFORE LLM receives unmasked text!
   e.preventDefault();
   e.stopImmediatePropagation();
 
@@ -498,11 +547,17 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
     },
   } satisfies ExtensionMessage);
 
-  showInterceptCard(editable, text, maskedPrompt, leaks, newMap);
+  showInterceptCard(
+    editable,
+    text,
+    maskedPrompt,
+    leaks,
+    newMap,
+    'Local Guard (0ms)'
+  );
   return true;
 }
 
-// Intercept Enter-to-send inside chatboxes (capture phase runs before React)
 document.addEventListener(
   'keydown',
   (e) => {
@@ -515,7 +570,6 @@ document.addEventListener(
   true
 );
 
-// Intercept Send button clicks (capture phase runs before React)
 document.addEventListener(
   'click',
   (e) => {
@@ -571,7 +625,6 @@ document.addEventListener(
   true
 );
 
-// Step 3: Local Auto-Unmasking on LLM Response Nodes
 function isInsideEditableOrUi(node: Node): boolean {
   const el = node instanceof HTMLElement ? node : node.parentElement;
   if (!el) return true;
@@ -592,6 +645,7 @@ function runRestorePass() {
 
   isRestoringDom = true;
   let totalRestored = 0;
+  const restoredItemsMap = new Map<string, { placeholder: string; original: string; restoredAt: number }>();
 
   try {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -601,13 +655,16 @@ function runRestorePass() {
     while (current) {
       if (current instanceof Text && current.nodeValue && current.nodeValue.includes('[')) {
         if (!isInsideEditableOrUi(current)) {
-          const { restoredText, restoredCount } = restoreOriginalWords(
+          const { restoredText, restoredCount, restoredItems } = restoreOriginalWords(
             current.nodeValue,
             tokenMap
           );
           if (restoredCount > 0 && restoredText !== current.nodeValue) {
             nodesToUpdate.push({ node: current, newValue: restoredText });
             totalRestored += restoredCount;
+            for (const item of restoredItems) {
+              restoredItemsMap.set(item.original, item);
+            }
           }
         }
       }
@@ -624,6 +681,7 @@ function runRestorePass() {
         .sendMessage({
           type: 'RESPONSE_RESTORED',
           count: totalRestored,
+          items: Array.from(restoredItemsMap.values()),
         } satisfies ExtensionMessage)
         .catch(() => {});
     }
@@ -650,7 +708,6 @@ if (document.body) {
   });
 }
 
-// Listen for commands from the Side Panel
 chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
   if (message.type === 'APPLY_MASKED_PROMPT') {
     tokenMap = { ...tokenMap, ...message.tokenMap };

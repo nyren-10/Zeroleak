@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ShieldCheck, Cpu, Cloud, Unlock, Send, Sparkles } from 'lucide-react';
+import { ShieldCheck, Cpu, Cloud, Unlock, Send, Sparkles, Briefcase, Code2, Scale } from 'lucide-react';
 import { getGenerativeModel, InferenceMode } from 'firebase/ai';
 import { getFirebaseAI } from '../../src/firebase/config';
 
@@ -9,11 +9,32 @@ interface ChatTurn {
   text: string;
 }
 
-const DEMO_SAMPLE =
-  'Write a polite payment reminder to Siya for Rs. 5000 pending from Infotech since October.';
+const USE_CASE_PRESETS = [
+  {
+    id: 'client-email',
+    label: 'Client / HR Email',
+    icon: Briefcase,
+    prompt:
+      'Write a polite payment reminder to Siya for Rs. 5000 pending from Infotech since October.',
+  },
+  {
+    id: 'salary-analysis',
+    label: 'Salary / HR Analysis',
+    icon: Scale,
+    prompt:
+      'Siya works at Infotech in Bengaluru and makes Rs. 5000 per week as a junior QA contractor. Is this fair market pay, and how should I structure her appraisal?',
+  },
+  {
+    id: 'dev-logs',
+    label: 'Dev Bug & API Key',
+    icon: Code2,
+    prompt:
+      'Debug why our webhook fails for client rahul@infotech.io with token sk-live-9876543210abcdef1234 when billing Rs. 5000.',
+  },
+];
 
 export default function App() {
-  const [input, setInput] = useState(DEMO_SAMPLE);
+  const [input, setInput] = useState(USE_CASE_PRESETS[0].prompt);
   const [messages, setMessages] = useState<ChatTurn[]>([]);
   const [sending, setSending] = useState(false);
 
@@ -35,7 +56,7 @@ export default function App() {
           inCloudParams: { model: 'gemini-3.5-flash-lite' },
         });
         const res = await model.generateContent(
-          `Respond helpfully to this user request. IMPORTANT: Keep any bracketed placeholders like [PERSON_1], [AMOUNT_1], [ORG_1] verbatim in your reply so their local privacy extension can restore them.\n\nRequest: ${prompt}`
+          `Respond helpfully to this user request. IMPORTANT: Preserve any bracketed privacy placeholders like [PERSON_1], [AMOUNT_1 (~few thousand INR range)], [ORG_1 (IT services firm)] verbatim in your reply so their local extension can restore the original words.\n\nRequest: ${prompt}`
         );
         replyText = res.response.text();
       } catch {
@@ -44,12 +65,11 @@ export default function App() {
     }
 
     if (!replyText) {
-      // Offline / unconfigured fallback demo responder that preserves bracketed placeholders
-      const tokens = prompt.match(/\[[A-Z]+_\d+\]/g) || [];
+      const tokens = prompt.match(/\[[A-Z]+_\d+(?:\s*\([^\]]*\))?\]/g) || [];
       if (tokens.length > 0) {
-        replyText = `Subject: Payment Follow-Up\n\nHi ${tokens[0] || '[PERSON_1]'},\n\nHope you're doing well. Following up on the pending invoice of ${tokens[1] || '[AMOUNT_1]'} with ${tokens[2] || '[ORG_1]'}. Please let us know when the transfer is scheduled.\n\nBest regards`;
+        replyText = `Here is your privacy-safe response:\n\nHi ${tokens[0] || '[PERSON_1]'},\n\nFollowing up regarding ${tokens[1] || '[AMOUNT_1]'} with ${tokens[2] || '[ORG_1]'}. Let us know the next steps.\n\nBest regards`;
       } else {
-        replyText = `Here is a draft response to your prompt:\n\n"${prompt}"\n\nTip: Try masking sensitive entities with the ZeroLeak Chrome Extension before hitting Send so you can watch them auto-restore here!`;
+        replyText = `Draft response for:\n"${prompt}"\n\nTip: Make sure the ZeroLeak Chrome Extension is enabled so it intercepts sensitive prompts before sending!`;
       }
     }
 
@@ -73,11 +93,12 @@ export default function App() {
               ZeroLeak — Hybrid AI Privacy Firewall
             </h1>
             <p className="text-slate-400 max-w-2xl text-sm md:text-base">
-              Two-layer prompt protection for Chrome: flag and mask secrets{' '}
-              <strong className="text-emerald-300">on-device with Gemini Nano</strong>{' '}
-              before they leave your browser, run an opt-in{' '}
-              <strong className="text-sky-300">Cloud Mosaic Audit</strong> on masked
-              placeholders only, and auto-restore original words locally in LLM replies.
+              Built for <strong>Client Ops, HR & Developers</strong> who copy-paste names,
+              salaries, invoices, and API keys into AI chats. ZeroLeak masks identity{' '}
+              <strong className="text-emerald-300">on-device with Gemini Nano</strong> while
+              preserving safe domain context so LLM answers stay high-quality, offers an
+              opt-in <strong className="text-sky-300">Cloud Mosaic Audit</strong>, and
+              auto-restores replies locally.
             </p>
           </div>
         </header>
@@ -86,21 +107,21 @@ export default function App() {
         <section className="grid md:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-2">
             <div className="flex items-center gap-2 text-emerald-400 font-semibold text-sm">
-              <Cpu className="w-4 h-4" /> Step 1: On-Device Flag & Mask
+              <Cpu className="w-4 h-4" /> Step 1: Context-Rich Local Mask
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Gemini Nano + local rules detect names, currency, orgs, and API keys inside
-              Chrome (0 bytes sent) and swap them into reversible tokens like{' '}
-              <code>[PERSON_1]</code>.
+              Gemini Nano + local guards mask <code>Infotech</code> →{' '}
+              <code>[ORG_1 (IT services firm)]</code> so the LLM still understands domain &
+              scale without seeing your real client or salary.
             </p>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-2">
             <div className="flex items-center gap-2 text-sky-400 font-semibold text-sm">
-              <Cloud className="w-4 h-4" /> Step 2: Opt-In Cloud Check
+              <Cloud className="w-4 h-4" /> Step 2: Opt-In Cloud Audit
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              With your consent, Firebase AI Logic sends only the masked text to Cloud
-              Gemini to catch indirect re-identification clues and polish wording.
+              With your consent, Firebase AI Logic sends only the masked text to Cloud Gemini
+              to catch indirect re-identification clues and optimize phrasing.
             </p>
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-2">
@@ -108,39 +129,47 @@ export default function App() {
               <Unlock className="w-4 h-4" /> Step 3: Local Auto-Restore
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              When the external LLM replies with <code>[PERSON_1]</code>, ZeroLeak
-              restores original words locally right on your screen.
+              When the external LLM replies with placeholders, ZeroLeak swaps them back into
+              original words locally right on your screen.
             </p>
           </div>
         </section>
 
-        {/* Live AI Chat Sandbox for Testing the Extension */}
+        {/* Live AI Chat Sandbox */}
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
-          <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center justify-between flex-wrap gap-3">
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-400" />
                 Live ZeroLeak Test Sandbox
               </h2>
               <p className="text-xs text-slate-400">
-                Type directly in the chatbox below and click Send — ZeroLeak automatically
-                pauses sensitive prompts, lets you mask locally or opt into Cloud Audit,
-                and restores replies here!
+                Pick a real-world scenario below and click Send — ZeroLeak intercepts leaks
+                automatically before submission!
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setInput(DEMO_SAMPLE)}
-              className="text-xs text-emerald-400 hover:underline"
-            >
-              Reset Sample Prompt
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {USE_CASE_PRESETS.map((preset) => {
+                const Icon = preset.icon;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setInput(preset.prompt)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 hover:border-emerald-500/60 px-2.5 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    <Icon className="w-3.5 h-3.5 text-emerald-400" />
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-3 max-h-72 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-4">
             {messages.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-6">
-                Conversation appears here. Mask the prompt below using ZeroLeak, then send!
+                Conversation appears here. Click Send on any preset below to test ZeroLeak!
               </p>
             ) : (
               messages.map((m) => (
@@ -154,7 +183,9 @@ export default function App() {
                   }`}
                 >
                   <div className="text-[10px] uppercase tracking-wider font-semibold mb-1 text-slate-400">
-                    {m.role === 'user' ? 'Sent to LLM' : 'LLM Reply (Auto-Restored by ZeroLeak if Armed)'}
+                    {m.role === 'user'
+                      ? 'Sent to LLM'
+                      : 'LLM Reply (Auto-Restored Locally by ZeroLeak)'}
                   </div>
                   {m.text}
                 </div>
@@ -167,7 +198,7 @@ export default function App() {
               rows={3}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Write a prompt with sensitive details like names, amounts, or companies..."
+              placeholder="Write a prompt with sensitive details like names, salaries, or API keys..."
               className="flex-1 rounded-xl border border-slate-700 bg-slate-950 p-3 text-sm text-white focus:border-emerald-500 focus:outline-none"
             />
             <button

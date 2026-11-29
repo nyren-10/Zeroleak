@@ -16,6 +16,7 @@ import type {
   CustomRule,
   LeakCategory,
   LocalScanResult,
+  MaskingStyle,
   RemotePolicyConfig,
 } from '../shared/types';
 
@@ -31,6 +32,7 @@ interface AiLeakItem {
   text: string;
   category: LeakCategory;
   reason: string;
+  contextHint?: string;
 }
 
 const VALID_CATEGORIES = new Set<LeakCategory>([
@@ -61,15 +63,13 @@ function safeParseJson<T>(raw: string): T | null {
   }
 }
 
-/**
- * Checks whether Chrome's built-in Prompt API (Gemini Nano) is available in this browser.
- */
 export async function checkChromeOnDeviceAvailability(): Promise<
   'available' | 'downloadable' | 'downloading' | 'unavailable'
 > {
   try {
-    const lm = (globalThis as unknown as { LanguageModel?: { availability?: () => Promise<string> } })
-      .LanguageModel;
+    const lm = (
+      globalThis as unknown as { LanguageModel?: { availability?: () => Promise<string> } }
+    ).LanguageModel;
     if (lm && typeof lm.availability === 'function') {
       const status = await lm.availability();
       if (
@@ -87,9 +87,6 @@ export async function checkChromeOnDeviceAvailability(): Promise<
   return 'unavailable';
 }
 
-/**
- * Must be called from a user gesture (button click) if Gemini Nano needs downloading.
- */
 export async function warmUpOnDeviceModel(
   policy: RemotePolicyConfig = DEFAULT_POLICY,
   onProgress?: (pct: number) => void
@@ -121,12 +118,16 @@ export async function warmUpOnDeviceModel(
 /**
  * STEP 1: Flag sensitive data locally via Hybrid Inference (PREFER_ON_DEVICE)
  * combined with 0ms local regex + custom watchlist rules.
+ * Also generates safe non-identifying contextHints so Context-Rich masking
+ * keeps external LLM output quality high without leaking private identities.
  */
 export async function scanPromptLocally(
   promptText: string,
   customRules: CustomRule[] = [],
   policy: RemotePolicyConfig = DEFAULT_POLICY,
-  forceOfflineOnly = false
+  forceOfflineOnly = false,
+  existingTokenMap: Record<string, string> = {},
+  maskingStyle: MaskingStyle = 'context-rich'
 ): Promise<LocalScanResult> {
   const start = performance.now();
   const regexCandidates = runLocalRegexAndWatchlist(promptText, customRules);
@@ -156,6 +157,7 @@ export async function scanPromptLocally(
                   enum: ['PERSON', 'ORG', 'AMOUNT', 'EMAIL', 'PHONE', 'SECRET', 'LOCATION'],
                 }),
                 reason: Schema.string(),
+                contextHint: Schema.string(),
               },
             }),
           }),
@@ -189,8 +191,9 @@ export async function scanPromptLocally(
                       text: { type: 'string' },
                       category: { type: 'string' },
                       reason: { type: 'string' },
+                      contextHint: { type: 'string' },
                     },
-                    required: ['text', 'category', 'reason'],
+                    required: ['text', 'category', 'reason', 'contextHint'],
                   },
                 },
               },
@@ -203,11 +206,12 @@ export async function scanPromptLocally(
       const sensitivityHint =
         policy.sensitivityLevel === 'strict'
           ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical terms, and internal product names.'
-          : 'Flag real names of people, company/organization names, monetary amounts, locations, emails, phone numbers, credentials, and confidential project details.';
+          : 'Flag real names of people, company/organization names, monetary amounts, specific cities/locations, emails, phone numbers, credentials, and confidential project details.';
 
-      const instruction = `You are a strict local privacy scanner. Extract exact sensitive substrings verbatim from the user prompt so they can be masked before sending to an external LLM.
+      const instruction = `You are a local privacy scanner. Extract exact sensitive substrings verbatim from the user prompt so they can be masked before sending to an external LLM.
 ${sensitivityHint}
-Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"short reason"}]}.
+For each item, also provide a short NON-IDENTIFYING "contextHint" (2-5 words) that preserves useful domain/scale context without revealing who or what it is (e.g. for "Infotech" -> "IT services firm", for "Rs. 5000" -> "~5k INR range", for "Bengaluru" -> "Tier-1 Indian tech hub", for "Siya" -> "employee/client").
+Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"short reason","contextHint":"2-5 word safe descriptor"}]}.
 Do not invent substrings that do not appear verbatim in the prompt.
 
 User prompt:
@@ -226,6 +230,7 @@ ${promptText}
             original: item.text,
             category: normalizeCategory(item.category),
             reason: item.reason || 'Sensitive entity detected by AI',
+            contextHint: item.contextHint,
             source:
               source === InferenceSource.IN_CLOUD ? 'cloud-fallback' : 'on-device-ai',
             confidence: 'medium',
@@ -253,7 +258,12 @@ ${promptText}
   }
 
   const combined = [...regexCandidates, ...aiCandidates];
-  const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(promptText, combined);
+  const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(
+    promptText,
+    combined,
+    existingTokenMap,
+    maskingStyle
+  );
   const latencyMs = Math.round(performance.now() - start);
 
   return {
@@ -261,6 +271,7 @@ ${promptText}
     maskedPrompt,
     leaks,
     tokenMap,
+    maskingStyle,
     engine: {
       mode: engineMode,
       modelLabel,
@@ -287,7 +298,13 @@ export async function runCloudMosaicAudit(
     throw new Error('Firebase AI Logic is not configured yet.');
   }
 
-  const tokensList = Object.keys(tokenMap);
+  // Deduplicate canonical tokens to preserve
+  const canonicalTokens = Array.from(
+    new Set(
+      Object.keys(tokenMap).filter((k) => maskedPrompt.includes(k))
+    )
+  );
+
   const auditSchema = Schema.object({
     properties: {
       riskLevel: Schema.enumString({ enum: ['low', 'medium', 'high'] }),
@@ -310,12 +327,12 @@ export async function runCloudMosaicAudit(
   });
 
   const prompt = `You are a Privacy & Re-Identification Auditor.
-The user already masked sensitive values locally into placeholders: ${tokensList.join(', ') || 'none'}.
+The user already masked sensitive values locally into placeholders: ${canonicalTokens.join(', ') || 'none'}.
 You NEVER see the real words—only the masked draft below.
 
 Tasks:
-1. Check if remaining unmasked context (e.g. unique job titles, niche locations, exact dates, rare events) creates a "mosaic / re-identification risk" that could still expose who or what this is about.
-2. Rewrite the masked draft so it is clear, natural, and effective for an LLM, while STRICTLY preserving every single placeholder token verbatim (${tokensList.join(', ')}). Never remove, rename, or alter bracketed placeholders like [PERSON_1] or [AMOUNT_1].
+1. Check if remaining unmasked context (unique job titles, niche cities, exact dates, rare events) creates a "mosaic / re-identification risk" that could still expose who or what this is about.
+2. Rewrite the masked draft so the external LLM gives the HIGHEST quality, most relevant answer while STRICTLY keeping every placeholder token verbatim (${canonicalTokens.join(', ')}). Never drop, rename, or remove bracketed tokens.
 
 Masked prompt to audit:
 """
@@ -330,8 +347,7 @@ ${maskedPrompt}
     explanation?: string;
   }>(result.response.text());
 
-  const rewritten =
-    parsed?.rewrittenMaskedPrompt?.trim() || maskedPrompt;
+  const rewritten = parsed?.rewrittenMaskedPrompt?.trim() || maskedPrompt;
   const verification = verifyTokensPreserved(rewritten, tokenMap);
 
   return {

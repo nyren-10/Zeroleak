@@ -5,42 +5,57 @@ interface RegexPatternDef {
   regex: RegExp;
   category: LeakCandidate['category'];
   reason: string;
+  buildHint?: (match: string) => string;
+}
+
+function summarizeAmountBucket(raw: string): string {
+  const digits = Number(raw.replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(digits) || digits <= 0) return 'monetary figure';
+  const hasK = /k\b/i.test(raw);
+  const val = hasK ? digits * 1000 : digits;
+  const currency = /\$|USD/i.test(raw)
+    ? 'USD'
+    : /€|EUR/i.test(raw)
+      ? 'EUR'
+      : 'INR';
+  if (val < 10_000) return `~few thousand ${currency} range`;
+  if (val < 100_000) return `~tens of thousands ${currency} range`;
+  return `~six-figure+ ${currency} range`;
 }
 
 const LOCAL_PATTERNS: RegexPatternDef[] = [
   {
-    // OpenAI / Anthropic / Google / GitHub / Stripe / Slack API keys
     regex: /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
     category: 'SECRET',
     reason: 'API key or access credential detected locally',
+    buildHint: () => 'API credential token',
   },
   {
-    // Email addresses
     regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
     category: 'EMAIL',
     reason: 'Email address detected locally',
+    buildHint: () => 'work/personal email',
   },
   {
-    // Currency amounts (Rs. 5000, ₹5,000, $140k, INR 5000, USD 1200, EUR 300)
     regex: /(?:(?:Rs\.?|INR|USD|EUR|GBP)\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?|[₹$€£]\s*\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?)/gi,
     category: 'AMOUNT',
     reason: 'Financial / currency amount detected locally',
+    buildHint: summarizeAmountBucket,
   },
   {
-    // Phone numbers (international or 10-digit local)
     regex: /(?:\+\d{1,3}[\s-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g,
     category: 'PHONE',
     reason: 'Phone number detected locally',
+    buildHint: () => 'phone contact',
   },
   {
-    // Credit card / PAN / SSN-like sensitive IDs
     regex: /\b(?:\d{3}-\d{2}-\d{4}|[A-Z]{5}\d{4}[A-Z]|\d{4}[\s-]\d{4}[\s-]\d{4}[\s-]\d{4})\b/g,
     category: 'SECRET',
     reason: 'Government ID or payment card pattern detected locally',
+    buildHint: () => 'sensitive ID number',
   },
 ];
 
-// Common non-sensitive capitalized words that appear mid-sentence (months, days, pronouns, tech words)
 const NON_PII_CAPITALIZED = new Set([
   'I', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
   'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
@@ -55,7 +70,7 @@ const PERSON_CUE_RE =
   /\b(?:to|from|with|by|dear|hi|hello|mr\.?|ms\.?|mrs\.?|dr\.?|manager|boss|client|colleague)\s+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/g;
 
 const ORG_CUE_RE =
-  /\b(?:at|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
+  /\b(?:at|in|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
 
 /**
  * Deterministic 0ms local scanner that catches structured PII, financial figures,
@@ -75,6 +90,7 @@ export function runLocalRegexAndWatchlist(
         original: match,
         category: def.category,
         reason: def.reason,
+        contextHint: def.buildHint ? def.buildHint(match) : undefined,
         source: 'local-regex',
         confidence: 'high',
       });
@@ -88,6 +104,7 @@ export function runLocalRegexAndWatchlist(
         original: val,
         category: 'ORG',
         reason: 'Organization name detected locally',
+        contextHint: 'IT / corporate firm',
         source: 'local-regex',
         confidence: 'medium',
       });
@@ -101,6 +118,7 @@ export function runLocalRegexAndWatchlist(
         original: val,
         category: 'ORG',
         reason: 'Company / organization reference detected locally',
+        contextHint: 'tech company',
         source: 'local-regex',
         confidence: 'medium',
       });
@@ -114,6 +132,7 @@ export function runLocalRegexAndWatchlist(
         original: val,
         category: 'PERSON',
         reason: 'Person name detected locally',
+        contextHint: 'individual contact',
         source: 'local-regex',
         confidence: 'medium',
       });
@@ -132,6 +151,7 @@ export function runLocalRegexAndWatchlist(
         original: match,
         category: rule.category,
         reason: `Matched your custom watchlist rule ("${kw}")`,
+        contextHint: `internal ${rule.category.toLowerCase()}`,
         source: 'custom-watchlist',
         confidence: 'high',
       });

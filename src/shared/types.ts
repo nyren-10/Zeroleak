@@ -8,12 +8,15 @@ export type LeakCategory =
   | 'LOCATION'
   | 'CUSTOM';
 
+export type MaskingStyle = 'exact' | 'context-rich';
+
 export interface DetectedLeak {
   id: string;
   original: string;
   placeholder: string;
   category: LeakCategory;
   reason: string;
+  contextHint?: string; // Safe non-identifying descriptor to preserve LLM output quality
   source: 'on-device-ai' | 'local-regex' | 'custom-watchlist' | 'cloud-fallback';
   confidence: 'high' | 'medium';
 }
@@ -30,6 +33,7 @@ export interface LocalScanResult {
   maskedPrompt: string;
   leaks: DetectedLeak[];
   tokenMap: Record<string, string>; // placeholder -> original
+  maskingStyle: MaskingStyle;
   engine: InferenceEngineStatus;
   scannedAt: number;
 }
@@ -67,6 +71,12 @@ export interface ProtectionStats {
   responsesRestored: number;
 }
 
+export interface RestoredLogItem {
+  placeholder: string;
+  original: string;
+  restoredAt: number;
+}
+
 export interface ActiveDraftPayload {
   text: string;
   host: string;
@@ -87,6 +97,6 @@ export type ExtensionMessage =
       autoSubmit?: boolean;
     }
   | { type: 'SYNC_TOKEN_MAP'; tokenMap: Record<string, string> }
-  | { type: 'RESPONSE_RESTORED'; count: number }
+  | { type: 'RESPONSE_RESTORED'; count: number; items?: RestoredLogItem[] }
   | { type: 'REQUEST_SCAN_ACTIVE_INPUT' }
   | { type: 'STATS_DELTA'; deltas: Partial<ProtectionStats> };
