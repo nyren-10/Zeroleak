@@ -95,11 +95,37 @@ function resolveEditableRoot(el: HTMLElement): HTMLElement {
   return parent instanceof HTMLElement ? parent : el;
 }
 
-function findFallbackEditable(): HTMLElement | null {
-  if (activeEditable && document.contains(activeEditable)) return activeEditable;
-  return document.querySelector<HTMLElement>(
-    '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea [contenteditable="true"], textarea'
-  );
+function isElementVisible(el: HTMLElement): boolean {
+  if (!document.contains(el)) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function findBestEditable(preferred?: HTMLElement | null): HTMLElement | null {
+  if (preferred && isElementVisible(preferred) && readInputText(preferred).trim().length > 0) {
+    return preferred;
+  }
+  if (
+    activeEditable &&
+    isElementVisible(activeEditable) &&
+    readInputText(activeEditable).trim().length > 0
+  ) {
+    return activeEditable;
+  }
+
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '#prompt-textarea, div.ProseMirror[contenteditable="true"], rich-textarea [contenteditable="true"], [contenteditable="true"], textarea'
+    )
+  ).filter((el) => !isZeroLeakUi(el) && isElementVisible(el));
+
+  const nonEmpty = candidates.find((el) => readInputText(el).trim().length > 0);
+  if (nonEmpty) return nonEmpty;
+  return preferred || activeEditable || candidates[0] || null;
 }
 
 function readInputText(el: HTMLElement | null): string {
@@ -154,24 +180,27 @@ function writeInputText(el: HTMLElement, newText: string): void {
 }
 
 function findSendButtonNear(editable: HTMLElement | null): HTMLElement | null {
-  if (lastSubmitButton && document.contains(lastSubmitButton)) {
+  if (lastSubmitButton && isElementVisible(lastSubmitButton)) {
     return lastSubmitButton;
   }
   const selectors = [
     'button[data-testid="send-button"]',
+    'button#composer-submit-button',
     'button[aria-label*="Send" i]',
+    'button[aria-label*="Submit" i]',
+    'button.send-button',
     'button[type="submit"]',
   ];
   for (const sel of selectors) {
     const btn = document.querySelector<HTMLElement>(sel);
-    if (btn && !isZeroLeakUi(btn)) return btn;
+    if (btn && !isZeroLeakUi(btn) && isElementVisible(btn)) return btn;
   }
-  const container = editable?.closest('form, div');
+  const container = editable?.closest('form, [class*="composer" i], [class*="input" i], div');
   if (container) {
-    const buttons = Array.from(container.querySelectorAll<HTMLElement>('button'));
+    const buttons = Array.from(container.querySelectorAll<HTMLElement>('button, [role="button"]'));
     const sendBtn = buttons.find((b) => {
-      if (isZeroLeakUi(b)) return false;
-      const txt = (b.innerText || b.getAttribute('aria-label') || '').toLowerCase();
+      if (isZeroLeakUi(b) || !isElementVisible(b)) return false;
+      const txt = `${b.innerText || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-testid') || ''}`.toLowerCase();
       return txt.includes('send') || txt.includes('submit') || txt.includes('ask');
     });
     if (sendBtn) return sendBtn;
@@ -183,31 +212,34 @@ function triggerProgrammaticSubmit(editable: HTMLElement | null) {
   bypassNextSend = true;
   window.setTimeout(() => {
     bypassNextSend = false;
-  }, 600);
+  }, 900);
 
-  const btn = findSendButtonNear(editable);
-  if (btn) {
-    window.setTimeout(() => btn.click(), 40);
-    return;
-  }
-
-  if (editable) {
-    const form = editable.closest('form');
-    if (form) {
-      form.requestSubmit();
+  // Give React/ProseMirror/Angular 90ms to flush the masked input state before clicking Send
+  window.setTimeout(() => {
+    const btn = findSendButtonNear(editable);
+    if (btn) {
+      btn.click();
       return;
     }
-    editable.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
-  }
+
+    if (editable) {
+      const form = editable.closest('form');
+      if (form) {
+        form.requestSubmit();
+        return;
+      }
+      editable.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    }
+  }, 90);
 }
 
 function removeInterceptCard() {
@@ -673,12 +705,60 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
   return true;
 }
 
+function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean {
+  let parent: HTMLElement | null = editable;
+  for (let i = 0; i < 6 && parent; i++) {
+    if (parent.contains(btn)) return true;
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
+function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
+  const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`.toLowerCase();
+  if (
+    attrs.includes('mic') ||
+    attrs.includes('voice') ||
+    attrs.includes('attach') ||
+    attrs.includes('upload') ||
+    attrs.includes('file') ||
+    attrs.includes('plus') ||
+    attrs.includes('tool') ||
+    attrs.includes('model') ||
+    attrs.includes('stop') ||
+    attrs.includes('cancel')
+  ) {
+    return false;
+  }
+  if (
+    attrs.includes('send') ||
+    attrs.includes('submit') ||
+    btn.getAttribute('type') === 'submit' ||
+    btn.id === 'composer-submit-button'
+  ) {
+    return true;
+  }
+  // Icon-only button in same composer wrapper on the right/bottom side
+  if (isButtonNearEditable(btn, editable)) {
+    const hasSvg = Boolean(btn.querySelector('svg, mat-icon'));
+    const txt = (btn.innerText || '').trim();
+    if (hasSvg && txt.length === 0) {
+      const btnRect = btn.getBoundingClientRect();
+      const edRect = editable.getBoundingClientRect();
+      return btnRect.left >= edRect.left + edRect.width * 0.45;
+    }
+  }
+  return false;
+}
+
 document.addEventListener(
   'keydown',
   (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (!isEligibleInput(e.target)) return;
-    const editable = resolveEditableRoot(e.target);
+    const rawTarget = e.target;
+    if (!isEligibleInput(rawTarget)) return;
+    const editable = findBestEditable(resolveEditableRoot(rawTarget));
+    if (!editable) return;
     activeEditable = editable;
     tryInterceptPromptSubmission(e, editable);
   },
@@ -690,17 +770,29 @@ document.addEventListener(
   (e) => {
     if (isZeroLeakUi(e.target)) return;
     const target = e.target instanceof HTMLElement ? e.target : null;
-    const btn = target?.closest('button');
-    if (!btn) return;
+    const btn = target?.closest('button, [role="button"]');
+    if (!(btn instanceof HTMLElement)) return;
 
-    const label = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.type || ''}`.toLowerCase();
-    const looksLikeSend =
-      label.includes('send') || label.includes('submit') || btn.type === 'submit';
-    if (!looksLikeSend) return;
-
-    const editable = findFallbackEditable();
+    const editable = findBestEditable();
     if (!editable) return;
+    if (!isLikelySendButton(btn, editable)) return;
+
     lastSubmitButton = btn;
+    tryInterceptPromptSubmission(e, editable);
+  },
+  true
+);
+
+document.addEventListener(
+  'submit',
+  (e) => {
+    const form = e.target instanceof HTMLFormElement ? e.target : null;
+    if (!form || isZeroLeakUi(form)) return;
+    const innerEditable = form.querySelector<HTMLElement>(
+      'textarea, [contenteditable="true"], input[type="text"]'
+    );
+    const editable = findBestEditable(innerEditable);
+    if (!editable) return;
     tryInterceptPromptSubmission(e, editable);
   },
   true
@@ -729,7 +821,7 @@ function handleInputActivity(target: EventTarget | null) {
         existingTokenMap: tokenMap,
       } satisfies ExtensionMessage)
       .catch(() => {});
-  }, 700);
+  }, 350);
 }
 
 document.addEventListener('focusin', (e) => handleInputActivity(e.target), true);

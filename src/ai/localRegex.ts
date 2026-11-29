@@ -18,14 +18,17 @@ function summarizeAmountBucket(raw: string): string {
     : /€|EUR/i.test(raw)
       ? 'EUR'
       : 'INR';
-  if (val < 10_000) return `~few thousand ${currency} range`;
-  if (val < 100_000) return `~tens of thousands ${currency} range`;
-  return `~six-figure+ ${currency} range`;
+
+  // Tight, useful band without exposing exact figure
+  if (val < 1_000) return `~hundreds ${currency}`;
+  const low = Math.max(1, Math.floor(val * 0.85 / 1000));
+  const high = Math.max(low + 1, Math.ceil(val * 1.15 / 1000));
+  return `~${low}k-${high}k ${currency} range`;
 }
 
 const LOCAL_PATTERNS: RegexPatternDef[] = [
   {
-    regex: /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+    regex: /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
     category: 'SECRET',
     reason: 'API key or access credential detected locally',
     buildHint: () => 'API credential token',
@@ -57,20 +60,28 @@ const LOCAL_PATTERNS: RegexPatternDef[] = [
 ];
 
 const NON_PII_CAPITALIZED = new Set([
-  'I', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
+  'I', 'A', 'An', 'The', 'This', 'That', 'These', 'Those', 'Here', 'There', 'When',
+  'Where', 'Why', 'How', 'What', 'Which', 'Who', 'Please', 'Write', 'Draft', 'Debug',
+  'Compare', 'Explain', 'Create', 'Make', 'Help', 'Check', 'Tell', 'Give', 'Send',
+  'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
   'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
-  'September', 'October', 'November', 'December', 'English', 'API', 'SQL', 'JSON',
-  'HTML', 'CSS', 'PDF', 'AI', 'LLM', 'CEO', 'CTO', 'HR', 'OK', 'Q1', 'Q2', 'Q3', 'Q4',
+  'September', 'October', 'November', 'December', 'English', 'India', 'Indian',
+  'API', 'SQL', 'JSON', 'HTML', 'CSS', 'PDF', 'AI', 'LLM', 'CEO', 'CTO', 'HR', 'QA',
+  'OK', 'Q1', 'Q2', 'Q3', 'Q4', 'Node', 'React', 'Stripe', 'Chrome', 'Firebase',
+  'ChatGPT', 'Gemini', 'Claude', 'Subject', 'Follow', 'Weekly', 'Monthly', 'Annual',
 ]);
 
 const ORG_SUFFIX_RE =
   /\b([A-Z][A-Za-z0-9&'-]+(?:\s+[A-Z][A-Za-z0-9&'-]+){0,3}\s+(?:Infotech|Technologies|Solutions|Systems|Labs|Corp|Inc|LLC|Ltd|Pvt|Bank|Group|Studio|Ventures))\b/g;
 
+const WORKS_AT_ORG_RE =
+  /\b(?:works?\s+(?:at|in|for)|employed\s+(?:at|by)|joined|company\s+is)\s+([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/g;
+
 const PERSON_CUE_RE =
   /\b(?:to|from|with|by|dear|hi|hello|mr\.?|ms\.?|mrs\.?|dr\.?|manager|boss|client|colleague)\s+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/g;
 
 const SUBJECT_PERSON_RE =
-  /(?:^|[.!?]\s+)([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\s+(?:works|worked|lives|lived|earns|earned|makes|made|joined|left|manages|leads|asked|sent|paid)\b/g;
+  /(?:^|[.!?]\s+)([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\s+(?:works|worked|lives|lived|earns|earned|makes|made|joined|left|manages|leads|asked|sent|paid|is|was|has)\b/g;
 
 const LOCATION_CUE_RE =
   /\b(?:in|from|at|near)\s+([A-Z][a-z]{3,}(?:\s+[A-Z][a-z]{3,})?)\b/g;
@@ -78,9 +89,12 @@ const LOCATION_CUE_RE =
 const ORG_CUE_RE =
   /\b(?:at|in|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
 
+const SALARY_AMOUNT_RE =
+  /\b(?:salary|pay|ctc|stipend|wage|compensation|budget|invoice|fee|price|bonus|rent|making|earns?)\s+(?:is|of|around|about|:|=)?\s*(\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?)\b/gi;
+
 /**
  * Deterministic 0ms local scanner that catches structured PII, financial figures,
- * API keys, contextual name/org cues, and user-defined custom watchlist keywords 100% offline.
+ * bare salary amounts, API keys, contextual name/org/location cues, and watchlist rules.
  */
 export function runLocalRegexAndWatchlist(
   text: string,
@@ -103,6 +117,20 @@ export function runLocalRegexAndWatchlist(
     }
   }
 
+  for (const match of text.matchAll(SALARY_AMOUNT_RE)) {
+    const val = match[1]?.trim();
+    if (val) {
+      candidates.push({
+        original: val,
+        category: 'AMOUNT',
+        reason: 'Salary or payment figure detected locally',
+        contextHint: summarizeAmountBucket(val),
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
   for (const match of text.matchAll(ORG_SUFFIX_RE)) {
     const val = match[1]?.trim();
     if (val && !NON_PII_CAPITALIZED.has(val)) {
@@ -111,6 +139,20 @@ export function runLocalRegexAndWatchlist(
         category: 'ORG',
         reason: 'Organization name detected locally',
         contextHint: 'IT / corporate firm',
+        source: 'local-regex',
+        confidence: 'medium',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(WORKS_AT_ORG_RE)) {
+    const val = match[1]?.trim();
+    if (val && !NON_PII_CAPITALIZED.has(val)) {
+      candidates.push({
+        original: val,
+        category: 'ORG',
+        reason: 'Employer / company detected locally',
+        contextHint: 'company / employer',
         source: 'local-regex',
         confidence: 'medium',
       });
@@ -170,7 +212,7 @@ export function runLocalRegexAndWatchlist(
         original: val,
         category: 'LOCATION',
         reason: 'Location / city detected locally',
-        contextHint: 'city/region',
+        contextHint: 'Tier-1 tech hub',
         source: 'local-regex',
         confidence: 'medium',
       });

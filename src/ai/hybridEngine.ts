@@ -331,7 +331,7 @@ You NEVER see the real words—only the masked draft below.
 
 Tasks:
 1. Check if remaining unmasked context (unique job titles, niche cities, exact dates, rare events) creates a "mosaic / re-identification risk" that could still expose who or what this is about.
-2. Rewrite the masked draft so the external LLM gives the HIGHEST quality, most relevant answer while STRICTLY keeping every placeholder token verbatim (${canonicalTokens.join(', ')}). Never drop, rename, or remove bracketed tokens.
+2. Rewrite the masked draft so the external LLM gives the HIGHEST quality, most relevant answer while STRICTLY keeping every placeholder token verbatim (${canonicalTokens.join(', ')}). Also instruct the target LLM in the rewritten prompt to reuse these exact placeholders (like [PERSON_1], [ORG_1]) in any email/note it drafts so our local extension restores them automatically. Never drop, rename, or remove bracketed tokens.
 
 Masked prompt to audit:
 """
