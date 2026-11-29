@@ -748,7 +748,7 @@ function isInsideEditableOrUi(node: Node): boolean {
   if (isZeroLeakUi(el)) return true;
   if (
     el.closest(
-      'textarea, input, [contenteditable="true"], [data-zeroleak-keep-masked="true"]'
+      'textarea, input, [contenteditable="true"], [data-zeroleak-keep-masked="true"], user-query, .user-query-container, [data-message-author-role="user"], [data-testid="user-message"], nav, aside, header'
     )
   ) {
     return true;
@@ -756,9 +756,35 @@ function isInsideEditableOrUi(node: Node): boolean {
   return false;
 }
 
+const ASSISTANT_RESPONSE_SELECTORS = [
+  'model-response',
+  '.model-response-text',
+  'message-content',
+  '[data-message-author-role="assistant"]',
+  '.font-claude-message',
+  '[data-testid="assistant-message"]',
+  '[data-zeroleak-output="true"]',
+].join(', ');
+
+function getRestoreContainers(): HTMLElement[] {
+  const explicit = Array.from(
+    document.querySelectorAll<HTMLElement>(ASSISTANT_RESPONSE_SELECTORS)
+  );
+  if (explicit.length > 0) return explicit;
+  // On non-chat pages, only scan <main> or <article> (never body-wide nav/sidebar/title)
+  const mainRoots = Array.from(document.querySelectorAll<HTMLElement>('main, article'));
+  return mainRoots;
+}
+
+let lastRestoreSignature = '';
+let lastRestoreLoggedAt = 0;
+
 function runRestorePass() {
   if (isRestoringDom) return;
   if (Object.keys(tokenMap).length === 0 || !document.body) return;
+
+  const containers = getRestoreContainers();
+  if (containers.length === 0) return;
 
   isRestoringDom = true;
   let totalRestored = 0;
@@ -768,27 +794,30 @@ function runRestorePass() {
   >();
 
   try {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const nodesToUpdate: Array<{ node: Text; newValue: string }> = [];
 
-    let current = walker.nextNode();
-    while (current) {
-      if (current instanceof Text && current.nodeValue && current.nodeValue.includes('[')) {
-        if (!isInsideEditableOrUi(current)) {
-          const { restoredText, restoredCount, restoredItems } = restoreOriginalWords(
-            current.nodeValue,
-            tokenMap
-          );
-          if (restoredCount > 0 && restoredText !== current.nodeValue) {
-            nodesToUpdate.push({ node: current, newValue: restoredText });
-            totalRestored += restoredCount;
-            for (const item of restoredItems) {
-              restoredItemsMap.set(item.original, item);
+    for (const root of containers) {
+      if (isInsideEditableOrUi(root)) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let current = walker.nextNode();
+      while (current) {
+        if (current instanceof Text && current.nodeValue && current.nodeValue.includes('[')) {
+          if (!isInsideEditableOrUi(current)) {
+            const { restoredText, restoredCount, restoredItems } = restoreOriginalWords(
+              current.nodeValue,
+              tokenMap
+            );
+            if (restoredCount > 0 && restoredText !== current.nodeValue) {
+              nodesToUpdate.push({ node: current, newValue: restoredText });
+              totalRestored += restoredCount;
+              for (const item of restoredItems) {
+                restoredItemsMap.set(item.original, item);
+              }
             }
           }
         }
+        current = walker.nextNode();
       }
-      current = walker.nextNode();
     }
 
     for (const item of nodesToUpdate) {
@@ -796,15 +825,21 @@ function runRestorePass() {
     }
 
     if (totalRestored > 0) {
-      showRestoreToast(totalRestored);
-      chrome.runtime
-        .sendMessage({
-          type: 'RESPONSE_RESTORED',
-          count: totalRestored,
-          host: window.location.hostname,
-          items: Array.from(restoredItemsMap.values()),
-        } satisfies ExtensionMessage)
-        .catch(() => {});
+      const sig = Array.from(restoredItemsMap.keys()).sort().join('|');
+      const now = Date.now();
+      if (sig !== lastRestoreSignature || now - lastRestoreLoggedAt > 8000) {
+        lastRestoreSignature = sig;
+        lastRestoreLoggedAt = now;
+        showRestoreToast(totalRestored);
+        chrome.runtime
+          .sendMessage({
+            type: 'RESPONSE_RESTORED',
+            count: totalRestored,
+            host: window.location.hostname,
+            items: Array.from(restoredItemsMap.values()),
+          } satisfies ExtensionMessage)
+          .catch(() => {});
+      }
     }
   } finally {
     isRestoringDom = false;
@@ -813,7 +848,7 @@ function runRestorePass() {
 
 function scheduleRestorePass() {
   window.clearTimeout(restoreDebounce);
-  restoreDebounce = window.setTimeout(runRestorePass, 550);
+  restoreDebounce = window.setTimeout(runRestorePass, 1100);
 }
 
 const domObserver = new MutationObserver(() => {

@@ -208,13 +208,12 @@ export async function scanPromptLocally(
           ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical terms, and internal product names.'
           : 'Flag real names of people, company/organization names, monetary amounts, specific cities/locations, emails, phone numbers, credentials, and confidential project details.';
 
-      const instruction = `You are a local privacy scanner. Extract exact sensitive substrings verbatim from the user prompt so they can be masked before sending to an external LLM.
+      const instruction = `Extract exact sensitive substrings verbatim from the prompt for privacy masking.
 ${sensitivityHint}
-For each item, also provide a short NON-IDENTIFYING "contextHint" (2-5 words) that preserves useful domain/scale context without revealing who or what it is (e.g. for "Infotech" -> "IT services firm", for "Rs. 5000" -> "~5k INR range", for "Bengaluru" -> "Tier-1 Indian tech hub", for "Siya" -> "employee/client").
-Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"short reason","contextHint":"2-5 word safe descriptor"}]}.
-Do not invent substrings that do not appear verbatim in the prompt.
+For each item, give a 2-4 word non-identifying contextHint (e.g. "IT firm", "~5k INR", "tech hub", "employee").
+Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"brief reason","contextHint":"2-4 words"}]}.
 
-User prompt:
+Prompt:
 """
 ${promptText}
 """`;

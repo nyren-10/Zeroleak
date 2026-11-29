@@ -69,6 +69,12 @@ const ORG_SUFFIX_RE =
 const PERSON_CUE_RE =
   /\b(?:to|from|with|by|dear|hi|hello|mr\.?|ms\.?|mrs\.?|dr\.?|manager|boss|client|colleague)\s+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/g;
 
+const SUBJECT_PERSON_RE =
+  /(?:^|[.!?]\s+)([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\s+(?:works|worked|lives|lived|earns|earned|makes|made|joined|left|manages|leads|asked|sent|paid)\b/g;
+
+const LOCATION_CUE_RE =
+  /\b(?:in|from|at|near)\s+([A-Z][a-z]{3,}(?:\s+[A-Z][a-z]{3,})?)\b/g;
+
 const ORG_CUE_RE =
   /\b(?:at|in|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
 
@@ -133,6 +139,38 @@ export function runLocalRegexAndWatchlist(
         category: 'PERSON',
         reason: 'Person name detected locally',
         contextHint: 'individual contact',
+        source: 'local-regex',
+        confidence: 'medium',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(SUBJECT_PERSON_RE)) {
+    const val = match[1]?.trim();
+    if (val && !NON_PII_CAPITALIZED.has(val)) {
+      candidates.push({
+        original: val,
+        category: 'PERSON',
+        reason: 'Person name detected locally',
+        contextHint: 'employee/client',
+        source: 'local-regex',
+        confidence: 'medium',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(LOCATION_CUE_RE)) {
+    const val = match[1]?.trim();
+    if (
+      val &&
+      !NON_PII_CAPITALIZED.has(val) &&
+      !/(?:tech|soft|corp|labs|works|bank|solutions|systems)$/i.test(val)
+    ) {
+      candidates.push({
+        original: val,
+        category: 'LOCATION',
+        reason: 'Location / city detected locally',
+        contextHint: 'city/region',
         source: 'local-regex',
         confidence: 'medium',
       });

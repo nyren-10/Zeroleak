@@ -176,6 +176,7 @@ export default function App() {
                 <div
                   key={m.id}
                   data-zeroleak-keep-masked={m.role === 'user' ? 'true' : undefined}
+                  data-zeroleak-output={m.role === 'assistant' ? 'true' : undefined}
                   className={`rounded-xl p-3 text-xs whitespace-pre-wrap ${
                     m.role === 'user'
                       ? 'bg-slate-800/80 text-slate-200 ml-8 border border-slate-700'

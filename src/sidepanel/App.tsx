@@ -282,8 +282,20 @@ export default function App() {
             <div className="mt-1 text-xl font-bold text-purple-400">
               {stats.responsesRestored}
             </div>
-            <div className="mt-1 text-[10px] text-slate-400">
-              {armedCount} secret(s) armed in local vault
+            <div className="mt-1 text-[10px] text-slate-400 flex items-center justify-between gap-2">
+              <span>{armedCount} secret(s) in local vault</span>
+              {armedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setArmedCount(0);
+                    await chrome.storage?.local?.set({ zeroleak_token_map: {} });
+                  }}
+                  className="text-[10px] text-slate-400 hover:text-rose-300 underline cursor-pointer"
+                >
+                  Reset Vault
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -293,7 +305,7 @@ export default function App() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                Activity & Model Audit Log
+                Activity & Model Audit Log <span className="text-[10px] font-normal text-slate-500">(Newest first)</span>
               </h2>
               <p className="text-[10px] text-slate-500">
                 Raw secret text is never stored or uploaded — placeholders only.
