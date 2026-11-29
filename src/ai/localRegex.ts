@@ -80,34 +80,34 @@ const NON_PII_CAPITALIZED = new Set([
 ]);
 
 const ORG_SUFFIX_RE =
-  /\b([A-Z][A-Za-z0-9&'-]+(?:\s+[A-Z][A-Za-z0-9&'-]+){0,3}\s+(?:Infotech|Technologies|Solutions|Systems|Labs|Corp|Inc|LLC|Ltd|Pvt|Bank|Group|Studio|Ventures))\b/g;
+  /\b([A-Z][A-Za-z0-9&'-]+(?:[ \t]+[A-Z][A-Za-z0-9&'-]+){0,3}[ \t]+(?:Infotech|Technologies|Solutions|Systems|Labs|Corp|Inc|LLC|Ltd|Pvt|Bank|Group|Studio|Ventures))\b/g;
 
 const WORKS_AT_ORG_RE =
-  /\b(?:works?\s+(?:at|in|for)|employed\s+(?:at|by)|joined|company\s+is)\s+([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/g;
+  /\b(?:[Ww]orks?[ \t]+(?:at|in|for)|[Ee]mployed[ \t]+(?:at|by)|[Jj]oined|[Cc]ompany[ \t]+is)[ \t]+([A-Z][A-Za-z0-9&'.-]*(?:[ \t]+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/g;
 
 const PERSON_CUE_RE =
-  /\b(?:to|from|with|by|dear|hi|hello|mr\.?|ms\.?|mrs\.?|dr\.?|manager|boss|client|colleague)\s+([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/g;
+  /\b(?:[Tt]o|[Ff]rom|[Ww]ith|[Bb]y|[Dd]ear|[Hh]i|[Hh]ello|[Mm]r\.?|[Mm]s\.?|[Mm]rs\.?|[Dd]r\.?|[Mm]anager|[Bb]oss|[Cc]lient|[Cc]olleague)[ \t]+([A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?)\b/g;
 
 const SUBJECT_PERSON_RE =
-  /(?:^|[.!?]\s+)([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\s+(?:works|worked|lives|lived|earns|earned|makes|made|joined|left|manages|leads|asked|sent|paid|is|was|has)\b/g;
+  /(?:^|[.!?]\s+)([A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?)[ \t]+(?:works|worked|lives|lived|earns|earned|makes|made|joined|left|manages|leads|asked|sent|paid|is|was|has)\b/g;
 
 const LOCATION_CUE_RE =
-  /\b(?:in|from|at|near)\s+([A-Z][a-z]{3,}(?:\s+[A-Z][a-z]{3,})?)\b/g;
+  /\b(?:[Ii]n|[Ff]rom|[Aa]t|[Nn]ear)[ \t]+([A-Z][a-z]{3,}(?:[ \t]+[A-Z][a-z]{3,})?)\b/g;
 
 const ORG_CUE_RE =
-  /\b(?:at|in|from|with|for)\s+([A-Z][A-Za-z0-9]{2,}(?:tech|soft|corp|labs|works|ai|cloud|health|pay|fin|bank))\b/gi;
+  /\b(?:at|in|from|with|for)[ \t]+([A-Z][A-Za-z0-9]{2,}(?:[Tt]ech|[Ss]oft|[Cc]orp|[Ll]abs|[Ww]orks|AI|[Cc]loud|[Hh]ealth|[Pp]ay|[Ff]in|[Bb]ank))\b/g;
 
 const SALARY_AMOUNT_RE =
-  /\b(?:salary|pay|ctc|stipend|wage|compensation|budget|invoice|fee|price|bonus|rent|making|earns?|income|worth)\b\s*(?:is|of|around|about|:|=|-|–)?\s*(\d[\d,]*(?:\.\d+)?(?:\s*[kKmMbB])?)\b/gi;
+  /\b(?:[Ss]alary|[Pp]ay|CTC|ctc|[Ss]tipend|[Ww]age|[Cc]ompensation|[Bb]udget|[Ii]nvoice|[Ff]ee|[Pp]rice|[Bb]onus|[Rr]ent|[Mm]aking|[Ee]arns?|[Ii]ncome|[Ww]orth)\b[ \t]*(?:is|of|around|about|:|=|-|–)?[ \t]*(\d[\d,]*(?:\.\d+)?(?:[ \t]*[kKmMbB])?)\b/g;
 
 const LABELED_ORG_RE =
-  /\b(?:company|org|organization|employer|client|firm|brand|startup|vendor)\b\s*(?:is|:|=|-|–)\s*([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/gi;
+  /\b(?:[Cc]ompany|[Oo]rg|[Oo]rganization|[Ee]mployer|[Cc]lient|[Ff]irm|[Bb]rand|[Ss]tartup|[Vv]endor)\b[ \t]*(?:is|:|=|-|–)[ \t]*([A-Z][A-Za-z0-9&'.-]*(?:[ \t]+[A-Z][A-Za-z0-9&'.-]*){0,2})\b/g;
 
 const LABELED_PERSON_RE =
-  /\b(?:name|person|employee|candidate|manager|boss|contact)\b\s*(?:is|:|=|-|–)\s*([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/gi;
+  /\b(?:[Nn]ame|[Pp]erson|[Ee]mployee|[Cc]andidate|[Mm]anager|[Bb]oss|[Cc]ontact)\b[ \t]*(?:is|:|=|-|–)[ \t]*([A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?)\b/g;
 
 const LABELED_LOCATION_RE =
-  /\b(?:city|location|address|office|branch)\b\s*(?:is|:|=|-|–)\s*([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b/gi;
+  /\b(?:[Cc]ity|[Ll]ocation|[Aa]ddress|[Oo]ffice|[Bb]ranch)\b[ \t]*(?:is|:|=|-|–)[ \t]*([A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?)\b/g;
 
 /**
  * Deterministic 0ms local scanner that catches structured PII, financial figures,

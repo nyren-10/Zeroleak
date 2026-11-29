@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ShieldCheck, ChevronDown, Bookmark, Radar, History } from 'lucide-react';
 import {
   checkChromeOnDeviceAvailability,
@@ -118,13 +118,24 @@ export default function App() {
     };
   }, []);
 
-  // Periodically sync anonymized counts to Firestore when uid is present
+  const lastSyncedStats = useRef<ProtectionStats>(DEFAULT_STATS);
+
+  // Sync anonymized stat deltas to Firestore when uid is present
   useEffect(() => {
-    if (!uid || stats.totalPromptsProtected === 0) return;
-    incrementProtectionStats(uid, {
-      totalPromptsProtected: 0,
-    });
-  }, [uid, stats.totalPromptsProtected]);
+    if (!uid) return;
+    const prev = lastSyncedStats.current;
+    const deltas: Partial<ProtectionStats> = {
+      totalPromptsProtected: Math.max(0, stats.totalPromptsProtected - prev.totalPromptsProtected),
+      totalSecretsMasked: Math.max(0, stats.totalSecretsMasked - prev.totalSecretsMasked),
+      onDeviceScans: Math.max(0, stats.onDeviceScans - prev.onDeviceScans),
+      cloudAudits: Math.max(0, stats.cloudAudits - prev.cloudAudits),
+      responsesRestored: Math.max(0, stats.responsesRestored - prev.responsesRestored),
+    };
+    const hasDelta = Object.values(deltas).some((v) => (v || 0) > 0);
+    if (!hasDelta) return;
+    lastSyncedStats.current = { ...stats };
+    incrementProtectionStats(uid, deltas);
+  }, [uid, stats]);
 
   const handleEnableNano = async () => {
     setWarmupPct(0);

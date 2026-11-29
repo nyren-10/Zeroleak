@@ -171,13 +171,22 @@ function writeInputText(el: HTMLElement, newText: string): void {
     selection?.removeAllRanges();
     selection?.addRange(range);
     const inserted = document.execCommand('insertText', false, newText);
-    if (!inserted) {
-      el.innerText = newText;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: newText }));
+    if (!inserted || readInputText(el).trim() !== newText.trim()) {
+      el.textContent = newText;
+      el.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertReplacementText',
+          data: newText,
+        })
+      );
+      el.dispatchEvent(new Event('change', { bubbles: true }));
     }
   } catch {
-    el.innerText = newText;
+    el.textContent = newText;
     el.dispatchEvent(new InputEvent('input', { bubbles: true, data: newText }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
 
@@ -210,13 +219,20 @@ function findSendButtonNear(editable: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
+function isButtonEnabled(btn: HTMLElement): boolean {
+  if ((btn as HTMLButtonElement).disabled) return false;
+  if (btn.getAttribute('aria-disabled') === 'true') return false;
+  return true;
+}
+
 function triggerProgrammaticSubmit(editable: HTMLElement | null) {
-  // Give React/ProseMirror/Angular 100ms to flush the masked input state before clicking Send
+  blockFollowUpClickUntil = 0;
+  // Give React/ProseMirror/Angular/Quill 140ms to flush the masked input state before clicking Send
   window.setTimeout(() => {
     bypassNextSend = true;
     try {
       const btn = findSendButtonNear(editable);
-      if (btn) {
+      if (btn && isButtonEnabled(btn)) {
         btn.click();
         return;
       }
@@ -241,9 +257,9 @@ function triggerProgrammaticSubmit(editable: HTMLElement | null) {
     } finally {
       window.setTimeout(() => {
         bypassNextSend = false;
-      }, 150);
+      }, 220);
     }
-  }, 100);
+  }, 140);
 }
 
 function removeInterceptCard() {
@@ -288,6 +304,10 @@ function showInterceptCard(
 
   const card = document.createElement('div');
   card.id = 'zeroleak-intercept-card';
+  // Prevent host site focus traps or global pointer/key listeners from hijacking card clicks
+  for (const evtName of ['pointerdown', 'mousedown', 'keydown']) {
+    card.addEventListener(evtName, (ev) => ev.stopPropagation());
+  }
 
   const header = document.createElement('div');
   header.className = 'zl-header';
@@ -353,40 +373,49 @@ function showInterceptCard(
 
   const completeMaskAndSend = () => {
     const finalText = activePromptToSend();
+    const target = findBestEditable(editable) || editable;
     tokenMap = { ...tokenMap, ...built.tokenMap };
-    chrome.storage.local.set({ zeroleak_token_map: tokenMap });
-    chrome.runtime
-      .sendMessage({
-        type: 'STATS_DELTA',
-        deltas: {
-          totalPromptsProtected: 1,
-          totalSecretsMasked: built.leaks.length,
-        },
-      } satisfies ExtensionMessage)
-      .catch(() => {});
-    chrome.runtime
-      .sendMessage({
-        type: 'APPEND_AUDIT_LOG',
-        entry: {
-          host: window.location.hostname,
-          step: 'step1-masked',
-          engineMode,
-          modelLabel: engineLabel,
-          secretsCount: built.leaks.length,
-          latencyMs,
-          tokensPreview: built.leaks.map((l) => l.placeholder),
-          details: `Sent ${built.leaks.length} masked ${built.leaks.length === 1 ? 'item' : 'items'} (${currentStyle})`,
-        },
-      } satisfies ExtensionMessage)
-      .catch(() => {});
 
-    writeInputText(editable, finalText);
     removeInterceptCard();
+    writeInputText(target, finalText);
     createOrUpdatePill(0, true);
-    triggerProgrammaticSubmit(editable);
+    triggerProgrammaticSubmit(target);
+
+    try {
+      chrome.storage.local.set({ zeroleak_token_map: tokenMap });
+      chrome.runtime
+        .sendMessage({
+          type: 'STATS_DELTA',
+          deltas: {
+            totalPromptsProtected: 1,
+            totalSecretsMasked: built.leaks.length,
+          },
+        } satisfies ExtensionMessage)
+        .catch(() => {});
+      chrome.runtime
+        .sendMessage({
+          type: 'APPEND_AUDIT_LOG',
+          entry: {
+            host: window.location.hostname,
+            step: 'step1-masked',
+            engineMode,
+            modelLabel: engineLabel,
+            secretsCount: built.leaks.length,
+            latencyMs,
+            tokensPreview: built.leaks.map((l) => l.placeholder),
+            details: `Sent ${built.leaks.length} masked ${built.leaks.length === 1 ? 'item' : 'items'} (${currentStyle})`,
+          },
+        } satisfies ExtensionMessage)
+        .catch(() => {});
+    } catch {
+      // Extension context may be stale after manual reload; prompt still masked & sent
+    }
   };
 
-  maskSendBtn.addEventListener('click', completeMaskAndSend);
+  maskSendBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    completeMaskAndSend();
+  });
 
   const secondaryRow = document.createElement('div');
   secondaryRow.className = 'zl-secondary';
@@ -395,67 +424,109 @@ function showInterceptCard(
   cloudBtn.type = 'button';
   cloudBtn.textContent = 'Check masked draft in cloud';
 
-  cloudBtn.addEventListener('click', () => {
+  cloudBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
     cloudBtn.disabled = true;
     cloudBtn.textContent = 'Checking draft…';
-    chrome.runtime.sendMessage(
-      {
-        type: 'RUN_STEP2_CLOUD_AUDIT',
-        maskedPrompt: built.maskedPrompt,
-        tokenMap: built.tokenMap,
-        host: window.location.hostname,
-      } satisfies ExtensionMessage,
-      (resp: { ok: boolean; audit?: CloudAuditResult; error?: string } | undefined) => {
-        cloudBtn.disabled = false;
-        if (!resp?.ok || !resp.audit) {
-          cloudBtn.textContent = 'Retry cloud check';
-          cloudResultBox.dataset.attention = 'true';
-          cloudResultBox.style.display = 'block';
-          cloudResultBox.innerHTML = `<span>${escapeHtml(resp?.error || 'Cloud check unavailable. You can still send the masked draft.')}</span>`;
-          return;
-        }
-        const audit = resp.audit;
-        cloudResultBox.dataset.attention = String(audit.riskLevel !== 'low');
-        activePromptToSend = () => audit.rewrittenMaskedPrompt;
-        preview.textContent = audit.rewrittenMaskedPrompt;
-        maskSendBtn.textContent = 'Send revised draft';
-        cloudBtn.style.display = 'none';
 
-        const warningsHtml =
-          audit.reidentificationWarnings.length > 0
-            ? `<div>• ${audit.reidentificationWarnings.map(escapeHtml).join('<br/>• ')}</div>`
-            : '';
+    let settled = false;
+    const finishCloudCheck = (
+      resp: { ok: boolean; audit?: CloudAuditResult; error?: string } | undefined
+    ) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
+      cloudBtn.disabled = false;
+
+      if (!resp?.ok || !resp.audit) {
+        cloudBtn.textContent = 'Retry cloud check';
+        cloudResultBox.dataset.attention = 'true';
         cloudResultBox.style.display = 'block';
-        cloudResultBox.innerHTML = `
-          <div>
-            <strong>Cloud check (${escapeHtml(audit.modelUsed)})</strong>
-            <span>Risk: ${escapeHtml(audit.riskLevel)} (${audit.latencyMs}ms)</span>
-          </div>
-          ${warningsHtml}
-        `;
+        cloudResultBox.innerHTML = `<span>${escapeHtml(resp?.error || 'Cloud check unavailable. You can still send the masked draft.')}</span>`;
+        return;
       }
-    );
+
+      const audit = resp.audit;
+      cloudResultBox.dataset.attention = String(audit.riskLevel !== 'low');
+      activePromptToSend = () => audit.rewrittenMaskedPrompt;
+      preview.textContent = audit.rewrittenMaskedPrompt;
+      maskSendBtn.textContent = 'Send revised draft';
+      cloudBtn.style.display = 'none';
+
+      const warningsHtml =
+        audit.reidentificationWarnings.length > 0
+          ? `<div>• ${audit.reidentificationWarnings.map(escapeHtml).join('<br/>• ')}</div>`
+          : '';
+      cloudResultBox.style.display = 'block';
+      cloudResultBox.innerHTML = `
+        <div>
+          <strong>Cloud check (${escapeHtml(audit.modelUsed)})</strong>
+          <span>Risk: ${escapeHtml(audit.riskLevel)} (${audit.latencyMs}ms)</span>
+        </div>
+        ${warningsHtml}
+      `;
+    };
+
+    const fallbackTimer = window.setTimeout(() => {
+      finishCloudCheck({
+        ok: false,
+        error: 'Cloud check timed out. You can still send the masked draft locally.',
+      });
+    }, 20_000);
+
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'RUN_STEP2_CLOUD_AUDIT',
+          maskedPrompt: built.maskedPrompt,
+          tokenMap: built.tokenMap,
+          host: window.location.hostname,
+        } satisfies ExtensionMessage,
+        (resp: { ok: boolean; audit?: CloudAuditResult; error?: string } | undefined) => {
+          const err = chrome.runtime.lastError;
+          if (err) {
+            finishCloudCheck({
+              ok: false,
+              error: 'Extension updated — refresh this tab once, or send masked draft locally.',
+            });
+            return;
+          }
+          finishCloudCheck(resp);
+        }
+      );
+    } catch {
+      finishCloudCheck({
+        ok: false,
+        error: 'Extension reloaded — refresh this tab once to reconnect Cloud check.',
+      });
+    }
   });
 
   const allowBtn = document.createElement('button');
   allowBtn.type = 'button';
   allowBtn.textContent = 'Send original';
-  allowBtn.addEventListener('click', () => {
-    chrome.runtime
-      .sendMessage({
-        type: 'APPEND_AUDIT_LOG',
-        entry: {
-          host: window.location.hostname,
-          step: 'bypassed',
-          engineMode,
-          modelLabel: 'User Override',
-          secretsCount: built.leaks.length,
-          details: 'Sent the original draft',
-        },
-      } satisfies ExtensionMessage)
-      .catch(() => {});
+  allowBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const target = findBestEditable(editable) || editable;
     removeInterceptCard();
-    triggerProgrammaticSubmit(editable);
+    triggerProgrammaticSubmit(target);
+    try {
+      chrome.runtime
+        .sendMessage({
+          type: 'APPEND_AUDIT_LOG',
+          entry: {
+            host: window.location.hostname,
+            step: 'bypassed',
+            engineMode,
+            modelLabel: 'User Override',
+            secretsCount: built.leaks.length,
+            details: 'Sent the original draft',
+          },
+        } satisfies ExtensionMessage)
+        .catch(() => {});
+    } catch {
+      // Ignore stale context
+    }
   });
 
   secondaryRow.appendChild(cloudBtn);
@@ -479,8 +550,15 @@ function createOrUpdatePill(quickCount: number, hasText: boolean) {
     pill.id = 'zeroleak-floating-pill';
     pill.type = 'button';
 
-    pill.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ type: 'OPEN_SIDEPANEL' } satisfies ExtensionMessage);
+    pill.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      try {
+        chrome.runtime
+          .sendMessage({ type: 'OPEN_SIDEPANEL' } satisfies ExtensionMessage)
+          .catch(() => {});
+      } catch {
+        // Ignore stale extension context
+      }
     });
 
     document.documentElement.appendChild(pill);
@@ -560,7 +638,7 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
 
 function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean {
   let parent: HTMLElement | null = editable;
-  for (let i = 0; i < 6 && parent; i++) {
+  for (let i = 0; i < 10 && parent; i++) {
     if (parent.contains(btn)) return true;
     parent = parent.parentElement;
   }
@@ -569,7 +647,7 @@ function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean 
 
 function findEditableNearButton(btn: HTMLElement): HTMLElement | null {
   let parent: HTMLElement | null = btn.parentElement;
-  for (let i = 0; i < 7 && parent; i++) {
+  for (let i = 0; i < 10 && parent; i++) {
     const inside = Array.from(
       parent.querySelectorAll<HTMLElement>(
         '#prompt-textarea, div.ProseMirror, rich-textarea [contenteditable], [contenteditable], [role="textbox"], textarea'
@@ -581,6 +659,9 @@ function findEditableNearButton(btn: HTMLElement): HTMLElement | null {
   }
   return null;
 }
+
+const EXCLUDED_BUTTON_WORDS_RE =
+  /\b(?:mic|microphone|voice|attach|upload|file|plus|stop|cancel|delete|remove|close|copy|edit|share|tools|menu|model|dropdown)\b/i;
 
 function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
   // Never intercept buttons inside modals, dialogs, dropdown menus, nav bars, or headers
@@ -597,30 +678,15 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     return false;
   }
 
-  const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`.toLowerCase();
-  if (
-    attrs.includes('mic') ||
-    attrs.includes('voice') ||
-    attrs.includes('attach') ||
-    attrs.includes('upload') ||
-    attrs.includes('file') ||
-    attrs.includes('plus') ||
-    attrs.includes('tool') ||
-    attrs.includes('model') ||
-    attrs.includes('stop') ||
-    attrs.includes('cancel') ||
-    attrs.includes('delete') ||
-    attrs.includes('remove') ||
-    attrs.includes('close') ||
-    attrs.includes('copy') ||
-    attrs.includes('edit') ||
-    attrs.includes('share')
-  ) {
+  // Note: use word-boundary checks so Angular's "mat-mdc-tooltip-trigger" doesn't match "tool"!
+  const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`;
+  if (EXCLUDED_BUTTON_WORDS_RE.test(attrs)) {
     return false;
   }
+  const lower = attrs.toLowerCase();
   if (
-    attrs.includes('send') ||
-    attrs.includes('submit') ||
+    lower.includes('send') ||
+    lower.includes('submit') ||
     btn.getAttribute('type') === 'submit' ||
     btn.id === 'composer-submit-button'
   ) {
@@ -721,6 +787,8 @@ window.addEventListener(
   true
 );
 
+let lastHybridTextSent = '';
+
 function processEditableActivity(editable: HTMLElement | null) {
   if (!editable) return;
   activeEditable = editable;
@@ -732,18 +800,23 @@ function processEditableActivity(editable: HTMLElement | null) {
   scanDebounce = window.setTimeout(() => {
     if (!activeEditable) return;
     const latestText = readInputText(activeEditable).trim();
-    if (!latestText || latestText.length < 12) return;
+    if (!latestText || latestText.length < 12 || latestText === lastHybridTextSent) return;
+    lastHybridTextSent = latestText;
 
-    chrome.runtime
-      .sendMessage({
-        type: 'RUN_STEP1_HYBRID',
-        text: latestText,
-        host: window.location.hostname,
-        maskingStyle,
-        existingTokenMap: tokenMap,
-      } satisfies ExtensionMessage)
-      .catch(() => {});
-  }, 350);
+    try {
+      chrome.runtime
+        .sendMessage({
+          type: 'RUN_STEP1_HYBRID',
+          text: latestText,
+          host: window.location.hostname,
+          maskingStyle,
+          existingTokenMap: tokenMap,
+        } satisfies ExtensionMessage)
+        .catch(() => {});
+    } catch {
+      // Ignore stale extension context
+    }
+  }, 1100);
 }
 
 function handleInputActivity(e: Event) {

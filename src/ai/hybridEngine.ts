@@ -115,11 +115,28 @@ export async function warmUpOnDeviceModel(
   }
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+let inFlightScanPromise: Promise<LocalScanResult> | null = null;
+let inFlightScanKey = '';
+
 /**
  * STEP 1: Flag sensitive data locally via Hybrid Inference (PREFER_ON_DEVICE)
  * combined with 0ms local regex + custom watchlist rules.
- * Also generates safe non-identifying contextHints so Context-Rich masking
- * keeps external LLM output quality high without leaking private identities.
  */
 export async function scanPromptLocally(
   promptText: string,
@@ -129,86 +146,92 @@ export async function scanPromptLocally(
   existingTokenMap: Record<string, string> = {},
   maskingStyle: MaskingStyle = 'context-rich'
 ): Promise<LocalScanResult> {
-  const start = performance.now();
-  const regexCandidates = runLocalRegexAndWatchlist(promptText, customRules);
-  let aiCandidates: LeakCandidate[] = [];
+  const key = `${promptText}::${maskingStyle}::${forceOfflineOnly}`;
+  if (inFlightScanPromise && inFlightScanKey === key) {
+    return inFlightScanPromise;
+  }
 
-  let engineMode: LocalScanResult['engine']['mode'] = 'local-regex-only';
-  let modelLabel = 'Offline Regex & Watchlist Guard';
-  let note: string | undefined;
+  const run = async (): Promise<LocalScanResult> => {
+    const start = performance.now();
+    const regexCandidates = runLocalRegexAndWatchlist(promptText, customRules);
+    let aiCandidates: LeakCandidate[] = [];
 
-  const ai = getFirebaseAI();
-  const shouldRunAi =
-    ai !== null && promptText.trim().length >= policy.minPromptLengthForAi;
+    let engineMode: LocalScanResult['engine']['mode'] = 'local-regex-only';
+    let modelLabel = 'Offline Regex & Watchlist Guard';
+    let note: string | undefined;
 
-  if (shouldRunAi && ai) {
-    try {
-      const mode = forceOfflineOnly
-        ? InferenceMode.ONLY_ON_DEVICE
-        : InferenceMode.PREFER_ON_DEVICE;
+    const ai = getFirebaseAI();
+    const shouldRunAi =
+      ai !== null && promptText.trim().length >= policy.minPromptLengthForAi;
 
-      const leakSchema = Schema.object({
-        properties: {
-          entities: Schema.array({
-            items: Schema.object({
-              properties: {
-                text: Schema.string(),
-                category: Schema.enumString({
-                  enum: ['PERSON', 'ORG', 'AMOUNT', 'EMAIL', 'PHONE', 'SECRET', 'LOCATION'],
-                }),
-                reason: Schema.string(),
-                contextHint: Schema.string(),
-              },
-            }),
-          }),
-        },
-      });
+    if (shouldRunAi && ai) {
+      try {
+        const mode = forceOfflineOnly
+          ? InferenceMode.ONLY_ON_DEVICE
+          : InferenceMode.PREFER_ON_DEVICE;
 
-      const model = getGenerativeModel(ai, {
-        mode,
-        inCloudParams: {
-          model: policy.fallbackModelName,
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            responseSchema: leakSchema,
-          },
-        },
-        onDeviceParams: {
-          createOptions: {
-            expectedInputs: [{ type: 'text', languages: ['en'] }],
-            expectedOutputs: [{ type: 'text', languages: ['en'] }],
-          },
-          promptOptions: {
-            responseConstraint: {
-              type: 'object',
-              properties: {
-                entities: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      text: { type: 'string' },
-                      category: { type: 'string' },
-                      reason: { type: 'string' },
-                      contextHint: { type: 'string' },
-                    },
-                    required: ['text', 'category', 'reason', 'contextHint'],
-                  },
+        const leakSchema = Schema.object({
+          properties: {
+            entities: Schema.array({
+              items: Schema.object({
+                properties: {
+                  text: Schema.string(),
+                  category: Schema.enumString({
+                    enum: ['PERSON', 'ORG', 'AMOUNT', 'EMAIL', 'PHONE', 'SECRET', 'LOCATION'],
+                  }),
+                  reason: Schema.string(),
+                  contextHint: Schema.string(),
                 },
-              },
-              required: ['entities'],
+              }),
+            }),
+          },
+        });
+
+        const model = getGenerativeModel(ai, {
+          mode,
+          inCloudParams: {
+            model: policy.fallbackModelName,
+            generationConfig: {
+              temperature: 0.1,
+              responseMimeType: 'application/json',
+              responseSchema: leakSchema,
             },
           },
-        },
-      });
+          onDeviceParams: {
+            createOptions: {
+              expectedInputs: [{ type: 'text', languages: ['en'] }],
+              expectedOutputs: [{ type: 'text', languages: ['en'] }],
+            },
+            promptOptions: {
+              responseConstraint: {
+                type: 'object',
+                properties: {
+                  entities: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        text: { type: 'string' },
+                        category: { type: 'string' },
+                        reason: { type: 'string' },
+                        contextHint: { type: 'string' },
+                      },
+                      required: ['text', 'category', 'reason', 'contextHint'],
+                    },
+                  },
+                },
+                required: ['entities'],
+              },
+            },
+          },
+        });
 
-      const sensitivityHint =
-        policy.sensitivityLevel === 'strict'
-          ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical terms, and internal product names.'
-          : 'Flag real names of people, company/organization names, monetary amounts, specific cities/locations, emails, phone numbers, credentials, and confidential project details.';
+        const sensitivityHint =
+          policy.sensitivityLevel === 'strict'
+            ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical terms, and internal product names.'
+            : 'Flag real names of people, company/organization names, monetary amounts, specific cities/locations, emails, phone numbers, credentials, and confidential project details.';
 
-      const instruction = `Extract exact sensitive substrings verbatim from the prompt for privacy masking.
+        const instruction = `Extract exact sensitive substrings verbatim from the prompt for privacy masking.
 ${sensitivityHint}
 For each item, give a 2-4 word non-identifying contextHint (e.g. "IT firm", "~5k INR", "tech hub", "employee").
 Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"brief reason","contextHint":"2-4 words"}]}.
@@ -218,67 +241,81 @@ Prompt:
 ${promptText}
 """`;
 
-      const result = await model.generateContent(instruction);
-      const source = result.response.inferenceSource;
-      const parsed = safeParseJson<{ entities?: AiLeakItem[] }>(result.response.text());
+        const result = await withTimeout(
+          model.generateContent(instruction),
+          15_000,
+          'Hybrid scan'
+        );
+        const source = result.response.inferenceSource;
+        const parsed = safeParseJson<{ entities?: AiLeakItem[] }>(result.response.text());
 
-      if (parsed?.entities && Array.isArray(parsed.entities)) {
-        aiCandidates = parsed.entities
-          .filter((item) => item && typeof item.text === 'string' && item.text.trim().length > 1)
-          .map((item) => ({
-            original: item.text,
-            category: normalizeCategory(item.category),
-            reason: item.reason || 'Sensitive entity detected by AI',
-            contextHint: item.contextHint,
-            source:
-              source === InferenceSource.IN_CLOUD ? 'cloud-fallback' : 'on-device-ai',
-            confidence: 'medium',
-          }));
-      }
+        if (parsed?.entities && Array.isArray(parsed.entities)) {
+          aiCandidates = parsed.entities
+            .filter((item) => item && typeof item.text === 'string' && item.text.trim().length > 1)
+            .map((item) => ({
+              original: item.text,
+              category: normalizeCategory(item.category),
+              reason: item.reason || 'Sensitive entity detected by AI',
+              contextHint: item.contextHint,
+              source:
+                source === InferenceSource.IN_CLOUD ? 'cloud-fallback' : 'on-device-ai',
+              confidence: 'medium',
+            }));
+        }
 
-      if (source === InferenceSource.ON_DEVICE) {
-        engineMode = 'on-device';
-        modelLabel = 'Gemini Nano (On-Device)';
-      } else {
-        engineMode = 'cloud-fallback';
-        modelLabel = `Gemini Cloud Fallback (${policy.fallbackModelName})`;
-        note = 'Gemini Nano unavailable on this browser — Firebase AI Logic fell back to Cloud.';
+        if (source === InferenceSource.ON_DEVICE) {
+          engineMode = 'on-device';
+          modelLabel = 'Gemini Nano (On-Device)';
+        } else {
+          engineMode = 'cloud-fallback';
+          modelLabel = `Gemini Cloud Fallback (${policy.fallbackModelName})`;
+          note = 'Gemini Nano unavailable on this browser — Firebase AI Logic fell back to Cloud.';
+        }
+      } catch (err) {
+        engineMode = 'local-regex-only';
+        modelLabel = 'Offline Regex & Watchlist Guard';
+        note =
+          err instanceof Error
+            ? `Local regex active (${err.message})`
+            : 'On-device AI unavailable; running deterministic local regex guard.';
       }
-    } catch (err) {
-      engineMode = 'local-regex-only';
-      modelLabel = 'Offline Regex & Watchlist Guard';
-      note =
-        err instanceof Error
-          ? `Local regex active (${err.message})`
-          : 'On-device AI unavailable; running deterministic local regex guard.';
+    } else if (!ai) {
+      note = 'Firebase not configured yet — running local regex & watchlist guard.';
     }
-  } else if (!ai) {
-    note = 'Firebase not configured yet — running local regex & watchlist guard.';
-  }
 
-  const combined = [...regexCandidates, ...aiCandidates];
-  const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(
-    promptText,
-    combined,
-    existingTokenMap,
-    maskingStyle
-  );
-  const latencyMs = Math.round(performance.now() - start);
+    const combined = [...regexCandidates, ...aiCandidates];
+    const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(
+      promptText,
+      combined,
+      existingTokenMap,
+      maskingStyle
+    );
+    const latencyMs = Math.round(performance.now() - start);
 
-  return {
-    originalPrompt: promptText,
-    maskedPrompt,
-    leaks,
-    tokenMap,
-    maskingStyle,
-    engine: {
-      mode: engineMode,
-      modelLabel,
-      latencyMs,
-      note,
-    },
-    scannedAt: Date.now(),
+    return {
+      originalPrompt: promptText,
+      maskedPrompt,
+      leaks,
+      tokenMap,
+      maskingStyle,
+      engine: {
+        mode: engineMode,
+        modelLabel,
+        latencyMs,
+        note,
+      },
+      scannedAt: Date.now(),
+    };
   };
+
+  inFlightScanKey = key;
+  inFlightScanPromise = run().finally(() => {
+    if (inFlightScanKey === key) {
+      inFlightScanPromise = null;
+      inFlightScanKey = '';
+    }
+  });
+  return inFlightScanPromise;
 }
 
 /**
@@ -338,7 +375,11 @@ Masked prompt to audit:
 ${maskedPrompt}
 """`;
 
-  const result = await model.generateContent(prompt);
+  const result = await withTimeout(
+    model.generateContent(prompt),
+    15_000,
+    'Cloud Mosaic Audit'
+  );
   const parsed = safeParseJson<{
     riskLevel?: 'low' | 'medium' | 'high';
     reidentificationWarnings?: string[];

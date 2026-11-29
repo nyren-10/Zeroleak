@@ -14,7 +14,12 @@ fetchRemotePolicy()
   .catch(() => {});
 
 chrome.runtime.onMessage.addListener(
-  (message: ExtensionMessage, _sender, sendResponse) => {
+  (message: ExtensionMessage | { type: 'OFFSCREEN_PING' }, _sender, sendResponse) => {
+    if (message.type === 'OFFSCREEN_PING') {
+      sendResponse({ ok: true });
+      return false;
+    }
+
     if (message.type === 'OFFSCREEN_STEP1_HYBRID') {
       scanPromptLocally(
         message.text,

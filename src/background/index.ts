@@ -23,6 +23,20 @@ const DEFAULT_STATS: ProtectionStats = {
 
 let creatingOffscreen: Promise<void> | null = null;
 
+async function waitForOffscreenReady(): Promise<void> {
+  for (let attempt = 0; attempt < 15; attempt++) {
+    try {
+      const pong = (await chrome.runtime.sendMessage({ type: 'OFFSCREEN_PING' })) as
+        | { ok?: boolean }
+        | undefined;
+      if (pong?.ok) return;
+    } catch {
+      // Offscreen script still booting
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  }
+}
+
 async function ensureOffscreenDocument(): Promise<void> {
   const contexts = await chrome.runtime.getContexts({
     contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
@@ -30,6 +44,7 @@ async function ensureOffscreenDocument(): Promise<void> {
   if (contexts.length > 0) return;
   if (creatingOffscreen) {
     await creatingOffscreen;
+    await waitForOffscreenReady();
     return;
   }
   creatingOffscreen = chrome.offscreen
@@ -42,6 +57,26 @@ async function ensureOffscreenDocument(): Promise<void> {
       creatingOffscreen = null;
     });
   await creatingOffscreen;
+  await waitForOffscreenReady();
+}
+
+function sendWithTimeout<T>(msg: unknown, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error('Request timed out — try again or send locally.')),
+      timeoutMs
+    );
+    chrome.runtime.sendMessage(msg).then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res as T);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 async function appendAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
@@ -105,13 +140,20 @@ chrome.runtime.onMessage.addListener(
             ? stored.zeroleak_custom_rules
             : [];
 
-          const resp = (await chrome.runtime.sendMessage({
-            type: 'OFFSCREEN_STEP1_HYBRID',
-            text: message.text,
-            maskingStyle: message.maskingStyle,
-            existingTokenMap: message.existingTokenMap,
-            customRules,
-          } satisfies ExtensionMessage)) as { ok: boolean; result?: LocalScanResult; error?: string };
+          const resp = await sendWithTimeout<{
+            ok: boolean;
+            result?: LocalScanResult;
+            error?: string;
+          }>(
+            {
+              type: 'OFFSCREEN_STEP1_HYBRID',
+              text: message.text,
+              maskingStyle: message.maskingStyle,
+              existingTokenMap: message.existingTokenMap,
+              customRules,
+            } satisfies ExtensionMessage,
+            18_000
+          );
 
           if (resp?.ok && resp.result) {
             const r = resp.result;
@@ -151,11 +193,7 @@ chrome.runtime.onMessage.addListener(
       (async () => {
         try {
           await ensureOffscreenDocument();
-          const resp = (await chrome.runtime.sendMessage({
-            type: 'OFFSCREEN_STEP2_CLOUD_AUDIT',
-            maskedPrompt: message.maskedPrompt,
-            tokenMap: message.tokenMap,
-          } satisfies ExtensionMessage)) as {
+          const resp = await sendWithTimeout<{
             ok: boolean;
             audit?: {
               riskLevel: string;
@@ -165,7 +203,14 @@ chrome.runtime.onMessage.addListener(
               latencyMs: number;
             };
             error?: string;
-          };
+          }>(
+            {
+              type: 'OFFSCREEN_STEP2_CLOUD_AUDIT',
+              maskedPrompt: message.maskedPrompt,
+              tokenMap: message.tokenMap,
+            } satisfies ExtensionMessage,
+            18_000
+          );
 
           if (resp?.ok && resp.audit) {
             await applyStatsDelta({ cloudAudits: 1 });

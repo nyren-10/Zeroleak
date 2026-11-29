@@ -102,6 +102,7 @@ export interface ActiveDraftPayload {
 
 export type ExtensionMessage =
   | { type: 'OPEN_SIDEPANEL' }
+  | { type: 'OFFSCREEN_PING' }
   | { type: 'PROMPT_CAPTURED'; payload: ActiveDraftPayload }
   | {
       type: 'RUN_STEP1_HYBRID';
