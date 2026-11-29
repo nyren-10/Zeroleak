@@ -38,6 +38,7 @@ export function subscribeAuth(cb: (user: User | null) => void): () => void {
 export async function loginAnonymously(): Promise<User | null> {
   const auth = getFirebaseAuth();
   if (!auth) return null;
+  if (auth.currentUser) return auth.currentUser;
   const res = await signInAnonymously(auth);
   return res.user;
 }
@@ -60,9 +61,6 @@ export async function logoutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
-/**
- * Fetches dynamic model names and privacy sensitivity thresholds from Firebase Remote Config.
- */
 export async function fetchRemotePolicy(): Promise<RemotePolicyConfig> {
   const rc = getFirebaseRemoteConfig();
   if (!rc) return DEFAULT_POLICY;
@@ -84,28 +82,17 @@ export async function fetchRemotePolicy(): Promise<RemotePolicyConfig> {
   }
 }
 
-/**
- * Syncs ONLY user-defined custom watchlist keywords and anonymized counters to Firestore.
- * Raw prompts and secret values NEVER leave the browser.
- */
 export async function loadUserWatchlistAndStats(uid: string): Promise<{
   rules: CustomRule[];
-  stats: ProtectionStats;
+  stats: Partial<ProtectionStats>;
 }> {
   const db = getFirebaseDb();
-  const emptyStats: ProtectionStats = {
-    totalPromptsProtected: 0,
-    totalSecretsMasked: 0,
-    onDeviceScans: 0,
-    cloudAudits: 0,
-    responsesRestored: 0,
-  };
-  if (!db) return { rules: [], stats: emptyStats };
+  if (!db) return { rules: [], stats: {} };
 
   try {
     const ref = doc(db, 'users', uid);
     const snap = await getDoc(ref);
-    if (!snap.exists()) return { rules: [], stats: emptyStats };
+    if (!snap.exists()) return { rules: [], stats: {} };
     const data = snap.data();
     return {
       rules: Array.isArray(data.watchlist) ? (data.watchlist as CustomRule[]) : [],
@@ -118,7 +105,7 @@ export async function loadUserWatchlistAndStats(uid: string): Promise<{
       },
     };
   } catch {
-    return { rules: [], stats: emptyStats };
+    return { rules: [], stats: {} };
   }
 }
 

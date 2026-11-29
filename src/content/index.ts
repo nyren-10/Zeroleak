@@ -1,6 +1,7 @@
 import { runLocalRegexAndWatchlist } from '../ai/localRegex';
 import { buildMaskedPrompt, restoreOriginalWords } from '../shared/masking';
 import type {
+  CloudAuditResult,
   CustomRule,
   DetectedLeak,
   ExtensionMessage,
@@ -29,7 +30,10 @@ chrome.storage.local
   .then((res) => {
     if (res.zeroleak_token_map) tokenMap = res.zeroleak_token_map;
     if (Array.isArray(res.zeroleak_custom_rules)) customRules = res.zeroleak_custom_rules;
-    if (res.zeroleak_masking_style === 'exact' || res.zeroleak_masking_style === 'context-rich') {
+    if (
+      res.zeroleak_masking_style === 'exact' ||
+      res.zeroleak_masking_style === 'context-rich'
+    ) {
       maskingStyle = res.zeroleak_masking_style;
     }
     if (res.zeroleak_latest_scan) latestScanCache = res.zeroleak_latest_scan;
@@ -221,12 +225,30 @@ function escapeHtml(raw: string): string {
 function showInterceptCard(
   editable: HTMLElement,
   originalText: string,
-  maskedText: string,
-  leaks: DetectedLeak[],
-  newTokenMap: Record<string, string>,
-  engineLabel: string
+  initialLeaks: DetectedLeak[],
+  engineLabel: string,
+  engineMode: 'on-device' | 'cloud-fallback' | 'local-regex-only',
+  latencyMs: number
 ) {
   removeInterceptCard();
+
+  let currentStyle: MaskingStyle = maskingStyle;
+  const buildForStyle = (style: MaskingStyle) =>
+    buildMaskedPrompt(
+      originalText,
+      initialLeaks.map((l) => ({
+        original: l.original,
+        category: l.category,
+        reason: l.reason,
+        contextHint: l.contextHint,
+        source: l.source,
+        confidence: l.confidence,
+      })),
+      tokenMap,
+      style
+    );
+
+  let built = buildForStyle(currentStyle);
 
   const card = document.createElement('div');
   card.id = 'zeroleak-intercept-card';
@@ -234,7 +256,7 @@ function showInterceptCard(
     position: 'fixed',
     bottom: '70px',
     right: '20px',
-    width: '375px',
+    width: '390px',
     maxWidth: 'calc(100vw - 32px)',
     zIndex: '2147483647',
     borderRadius: '14px',
@@ -253,11 +275,12 @@ function showInterceptCard(
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: '8px',
+    gap: '8px',
   });
   header.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;">
       <span style="display:inline-flex;width:10px;height:10px;border-radius:50%;background:#f59e0b;"></span>
-      <strong style="font-size:13px;color:#fef3c7;">ZeroLeak Paused Send</strong>
+      <strong style="font-size:13px;color:#fef3c7;">${built.leaks.length} Secret${built.leaks.length > 1 ? 's' : ''} Flagged</strong>
     </div>
     <span style="font-size:10px;color:#6ee7b7;background:rgba(16,185,129,0.12);padding:2px 7px;border-radius:999px;border:1px solid rgba(16,185,129,0.3);">${escapeHtml(engineLabel)}</span>
   `;
@@ -266,22 +289,32 @@ function showInterceptCard(
   Object.assign(chipsWrap.style, {
     display: 'flex',
     flexWrap: 'wrap',
-    gap: '6px',
-    marginBottom: '10px',
+    gap: '5px',
+    marginBottom: '9px',
   });
-  for (const leak of leaks.slice(0, 6)) {
-    const chip = document.createElement('span');
-    Object.assign(chip.style, {
-      fontSize: '11px',
-      padding: '3px 8px',
-      borderRadius: '999px',
-      background: 'rgba(15, 23, 42, 0.9)',
-      border: '1px solid rgba(51, 65, 85, 0.9)',
-      color: '#cbd5e1',
-    });
-    chip.innerHTML = `<span style="color:#fda4af;">${escapeHtml(leak.original)}</span> → <code style="color:#6ee7b7;font-family:monospace;">${escapeHtml(leak.placeholder)}</code>`;
-    chipsWrap.appendChild(chip);
-  }
+
+  const modeToggleRow = document.createElement('div');
+  Object.assign(modeToggleRow.style, {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: '6px',
+    fontSize: '11px',
+    color: '#94a3b8',
+  });
+
+  const styleLabel = document.createElement('span');
+  const styleBtn = document.createElement('button');
+  styleBtn.type = 'button';
+  Object.assign(styleBtn.style, {
+    background: '#0f172a',
+    border: '1px solid #334155',
+    borderRadius: '6px',
+    color: '#a7f3d0',
+    fontSize: '10px',
+    padding: '2px 8px',
+    cursor: 'pointer',
+  });
 
   const preview = document.createElement('div');
   Object.assign(preview.style, {
@@ -297,7 +330,53 @@ function showInterceptCard(
     marginBottom: '10px',
     whiteSpace: 'pre-wrap',
   });
-  preview.textContent = maskedText;
+
+  const cloudResultBox = document.createElement('div');
+  Object.assign(cloudResultBox.style, {
+    display: 'none',
+    marginBottom: '10px',
+    padding: '9px 10px',
+    borderRadius: '8px',
+    border: '1px solid rgba(56, 189, 248, 0.4)',
+    background: 'rgba(12, 74, 110, 0.25)',
+    fontSize: '11px',
+  });
+
+  const renderMaskState = () => {
+    chipsWrap.innerHTML = '';
+    for (const leak of built.leaks.slice(0, 6)) {
+      const chip = document.createElement('span');
+      Object.assign(chip.style, {
+        fontSize: '11px',
+        padding: '3px 8px',
+        borderRadius: '999px',
+        background: 'rgba(15, 23, 42, 0.9)',
+        border: '1px solid rgba(51, 65, 85, 0.9)',
+        color: '#cbd5e1',
+      });
+      chip.innerHTML = `<span style="color:#fda4af;">${escapeHtml(leak.original)}</span> → <code style="color:#6ee7b7;font-family:monospace;">${escapeHtml(leak.placeholder)}</code>`;
+      chipsWrap.appendChild(chip);
+    }
+    styleLabel.textContent =
+      currentStyle === 'context-rich'
+        ? 'Masked preview (keeps safe context):'
+        : 'Masked preview (exact tokens):';
+    styleBtn.textContent =
+      currentStyle === 'context-rich' ? 'Switch to Exact' : 'Switch to Context-Rich';
+    preview.textContent = built.maskedPrompt;
+  };
+
+  styleBtn.addEventListener('click', () => {
+    currentStyle = currentStyle === 'context-rich' ? 'exact' : 'context-rich';
+    maskingStyle = currentStyle;
+    chrome.storage.local.set({ zeroleak_masking_style: currentStyle });
+    built = buildForStyle(currentStyle);
+    renderMaskState();
+  });
+
+  modeToggleRow.appendChild(styleLabel);
+  modeToggleRow.appendChild(styleBtn);
+  renderMaskState();
 
   const actions = document.createElement('div');
   Object.assign(actions.style, {
@@ -306,9 +385,11 @@ function showInterceptCard(
     gap: '6px',
   });
 
+  let activePromptToSend = () => built.maskedPrompt;
+
   const maskSendBtn = document.createElement('button');
   maskSendBtn.type = 'button';
-  maskSendBtn.textContent = `Mask & Send Now (${maskingStyle === 'context-rich' ? 'Context-Rich' : 'Exact'})`;
+  maskSendBtn.textContent = 'Mask & Send';
   Object.assign(maskSendBtn.style, {
     width: '100%',
     padding: '8px 12px',
@@ -320,28 +401,48 @@ function showInterceptCard(
     fontWeight: '700',
     cursor: 'pointer',
   });
-  maskSendBtn.addEventListener('click', () => {
-    tokenMap = { ...tokenMap, ...newTokenMap };
+
+  const completeMaskAndSend = () => {
+    const finalText = activePromptToSend();
+    tokenMap = { ...tokenMap, ...built.tokenMap };
     chrome.storage.local.set({ zeroleak_token_map: tokenMap });
     chrome.runtime
       .sendMessage({
         type: 'STATS_DELTA',
         deltas: {
           totalPromptsProtected: 1,
-          totalSecretsMasked: leaks.length,
+          totalSecretsMasked: built.leaks.length,
         },
       } satisfies ExtensionMessage)
       .catch(() => {});
-    writeInputText(editable, maskedText);
+    chrome.runtime
+      .sendMessage({
+        type: 'APPEND_AUDIT_LOG',
+        entry: {
+          host: window.location.hostname,
+          step: 'step1-masked',
+          engineMode,
+          modelLabel: engineLabel,
+          secretsCount: built.leaks.length,
+          latencyMs,
+          tokensPreview: built.leaks.map((l) => l.placeholder),
+          details: `Masked ${built.leaks.length} secret(s) (${currentStyle}) before sending`,
+        },
+      } satisfies ExtensionMessage)
+      .catch(() => {});
+
+    writeInputText(editable, finalText);
     removeInterceptCard();
     createOrUpdatePill(0, true);
     triggerProgrammaticSubmit(editable);
-  });
+  };
+
+  maskSendBtn.addEventListener('click', completeMaskAndSend);
 
   const secondaryRow = document.createElement('div');
   Object.assign(secondaryRow.style, {
     display: 'grid',
-    gridTemplateColumns: '1fr 1fr',
+    gridTemplateColumns: '1fr auto',
     gap: '6px',
   });
 
@@ -349,7 +450,7 @@ function showInterceptCard(
   cloudBtn.type = 'button';
   cloudBtn.textContent = 'Cloud Check & Rewrite';
   Object.assign(cloudBtn.style, {
-    padding: '7px 8px',
+    padding: '7px 10px',
     borderRadius: '8px',
     border: '1px solid rgba(56, 189, 248, 0.45)',
     background: 'rgba(14, 165, 233, 0.16)',
@@ -358,30 +459,53 @@ function showInterceptCard(
     fontWeight: '600',
     cursor: 'pointer',
   });
+
   cloudBtn.addEventListener('click', () => {
-    chrome.runtime.sendMessage({
-      type: 'PROMPT_CAPTURED',
-      payload: {
-        text: originalText,
+    cloudBtn.disabled = true;
+    cloudBtn.textContent = 'Auditing masked draft in Cloud...';
+    chrome.runtime.sendMessage(
+      {
+        type: 'RUN_STEP2_CLOUD_AUDIT',
+        maskedPrompt: built.maskedPrompt,
+        tokenMap: built.tokenMap,
         host: window.location.hostname,
-        url: window.location.href,
-        updatedAt: Date.now(),
-        intercepted: true,
-        triggerCloudAudit: true,
-      },
-    } satisfies ExtensionMessage);
-    chrome.runtime.sendMessage({
-      type: 'OPEN_SIDEPANEL',
-      triggerCloudAudit: true,
-    } satisfies ExtensionMessage);
-    removeInterceptCard();
+      } satisfies ExtensionMessage,
+      (resp: { ok: boolean; audit?: CloudAuditResult; error?: string } | undefined) => {
+        cloudBtn.disabled = false;
+        if (!resp?.ok || !resp.audit) {
+          cloudBtn.textContent = 'Cloud Check Unavailable (Send Local)';
+          cloudResultBox.style.display = 'block';
+          cloudResultBox.innerHTML = `<span style="color:#fda4af;">${escapeHtml(resp?.error || 'Offline or cloud unavailable — you can still Mask & Send locally!')}</span>`;
+          return;
+        }
+        const audit = resp.audit;
+        activePromptToSend = () => audit.rewrittenMaskedPrompt;
+        preview.textContent = audit.rewrittenMaskedPrompt;
+        maskSendBtn.textContent = 'Send Cloud-Rewritten Prompt';
+        maskSendBtn.style.background = '#38bdf8';
+        cloudBtn.style.display = 'none';
+
+        const warningsHtml =
+          audit.reidentificationWarnings.length > 0
+            ? `<div style="margin-top:4px;color:#fde68a;">• ${audit.reidentificationWarnings.map(escapeHtml).join('<br/>• ')}</div>`
+            : '';
+        cloudResultBox.style.display = 'block';
+        cloudResultBox.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#7dd3fc;">☁️ Cloud Audit (${escapeHtml(audit.modelUsed)})</strong>
+            <span style="text-transform:uppercase;font-weight:700;color:#6ee7b7;">Risk: ${escapeHtml(audit.riskLevel)} (${audit.latencyMs}ms)</span>
+          </div>
+          ${warningsHtml}
+        `;
+      }
+    );
   });
 
   const allowBtn = document.createElement('button');
   allowBtn.type = 'button';
   allowBtn.textContent = 'Send Original';
   Object.assign(allowBtn.style, {
-    padding: '7px 8px',
+    padding: '7px 10px',
     borderRadius: '8px',
     border: '1px solid #334155',
     background: '#0f172a',
@@ -391,6 +515,19 @@ function showInterceptCard(
     cursor: 'pointer',
   });
   allowBtn.addEventListener('click', () => {
+    chrome.runtime
+      .sendMessage({
+        type: 'APPEND_AUDIT_LOG',
+        entry: {
+          host: window.location.hostname,
+          step: 'bypassed',
+          engineMode,
+          modelLabel: 'User Override',
+          secretsCount: built.leaks.length,
+          details: 'User chose Send Original anyway',
+        },
+      } satisfies ExtensionMessage)
+      .catch(() => {});
     removeInterceptCard();
     triggerProgrammaticSubmit(editable);
   });
@@ -402,7 +539,9 @@ function showInterceptCard(
 
   card.appendChild(header);
   card.appendChild(chipsWrap);
+  card.appendChild(modeToggleRow);
   card.appendChild(preview);
+  card.appendChild(cloudResultBox);
   card.appendChild(actions);
   document.documentElement.appendChild(card);
 }
@@ -435,21 +574,6 @@ function createOrUpdatePill(quickCount: number, hasText: boolean) {
     });
 
     pill.addEventListener('click', () => {
-      const target = findFallbackEditable();
-      if (target) {
-        const text = readInputText(target);
-        if (text.trim()) {
-          chrome.runtime.sendMessage({
-            type: 'PROMPT_CAPTURED',
-            payload: {
-              text,
-              host: window.location.hostname,
-              url: window.location.href,
-              updatedAt: Date.now(),
-            },
-          } satisfies ExtensionMessage);
-        }
-      }
       chrome.runtime.sendMessage({ type: 'OPEN_SIDEPANEL' } satisfies ExtensionMessage);
     });
 
@@ -458,13 +582,13 @@ function createOrUpdatePill(quickCount: number, hasText: boolean) {
 
   if (quickCount > 0) {
     pill.style.borderColor = 'rgba(245, 158, 11, 0.85)';
-    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f59e0b;"></span><span>ZeroLeak Guard: ${quickCount} alert${quickCount > 1 ? 's' : ''}</span>`;
+    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#f59e0b;"></span><span>ZeroLeak: ${quickCount} alert${quickCount > 1 ? 's' : ''} • Logs</span>`;
   } else if (hasText) {
     pill.style.borderColor = 'rgba(16, 185, 129, 0.6)';
-    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;"></span><span>ZeroLeak Armed</span>`;
+    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;"></span><span>ZeroLeak Guard On • Logs</span>`;
   } else {
     pill.style.borderColor = 'rgba(148, 163, 184, 0.35)';
-    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;"></span><span>ZeroLeak Active</span>`;
+    pill.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10b981;"></span><span>ZeroLeak Logs</span>`;
   }
 }
 
@@ -503,7 +627,6 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
   const text = readInputText(editable).trim();
   if (!text) return false;
 
-  // Prefer the richer Gemini Nano scan if the Side Panel already scanned this exact draft
   if (
     latestScanCache &&
     latestScanCache.originalPrompt.trim() === text &&
@@ -514,18 +637,19 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
     showInterceptCard(
       editable,
       text,
-      latestScanCache.maskedPrompt,
       latestScanCache.leaks,
-      latestScanCache.tokenMap,
-      latestScanCache.engine.modelLabel
+      latestScanCache.engine.modelLabel,
+      latestScanCache.engine.mode,
+      latestScanCache.engine.latencyMs
     );
     return true;
   }
 
+  const start = performance.now();
   const candidates = runLocalRegexAndWatchlist(text, customRules);
   if (candidates.length === 0) return false;
 
-  const { maskedPrompt, leaks, tokenMap: newMap } = buildMaskedPrompt(
+  const { maskedPrompt, leaks } = buildMaskedPrompt(
     text,
     candidates,
     tokenMap,
@@ -535,25 +659,16 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
 
   e.preventDefault();
   e.stopImmediatePropagation();
+  const ms = Math.max(1, Math.round(performance.now() - start));
 
-  chrome.runtime.sendMessage({
-    type: 'PROMPT_CAPTURED',
-    payload: {
-      text,
-      host: window.location.hostname,
-      url: window.location.href,
-      updatedAt: Date.now(),
-      intercepted: true,
-    },
-  } satisfies ExtensionMessage);
-
+  // Trigger a fresh background Hybrid AI scan asynchronously if needed, and show instant card immediately
   showInterceptCard(
     editable,
     text,
-    maskedPrompt,
     leaks,
-    newMap,
-    'Local Guard (0ms)'
+    'Offline Regex & Watchlist Guard',
+    'local-regex-only',
+    ms
   );
   return true;
 }
@@ -601,18 +716,20 @@ function handleInputActivity(target: EventTarget | null) {
   window.clearTimeout(scanDebounce);
   scanDebounce = window.setTimeout(() => {
     if (!activeEditable) return;
-    const latestText = readInputText(activeEditable);
-    if (!latestText.trim()) return;
-    chrome.runtime.sendMessage({
-      type: 'PROMPT_CAPTURED',
-      payload: {
+    const latestText = readInputText(activeEditable).trim();
+    if (!latestText || latestText.length < 12) return;
+
+    // Silently warm up Firebase AI Logic hybrid scan in background while user finishes typing
+    chrome.runtime
+      .sendMessage({
+        type: 'RUN_STEP1_HYBRID',
         text: latestText,
         host: window.location.hostname,
-        url: window.location.href,
-        updatedAt: Date.now(),
-      },
-    } satisfies ExtensionMessage);
-  }, 450);
+        maskingStyle,
+        existingTokenMap: tokenMap,
+      } satisfies ExtensionMessage)
+      .catch(() => {});
+  }, 700);
 }
 
 document.addEventListener('focusin', (e) => handleInputActivity(e.target), true);
@@ -645,7 +762,10 @@ function runRestorePass() {
 
   isRestoringDom = true;
   let totalRestored = 0;
-  const restoredItemsMap = new Map<string, { placeholder: string; original: string; restoredAt: number }>();
+  const restoredItemsMap = new Map<
+    string,
+    { placeholder: string; original: string; restoredAt: number }
+  >();
 
   try {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -681,6 +801,7 @@ function runRestorePass() {
         .sendMessage({
           type: 'RESPONSE_RESTORED',
           count: totalRestored,
+          host: window.location.hostname,
           items: Array.from(restoredItemsMap.values()),
         } satisfies ExtensionMessage)
         .catch(() => {});
@@ -707,37 +828,3 @@ if (document.body) {
     characterData: true,
   });
 }
-
-chrome.runtime.onMessage.addListener((message: ExtensionMessage, _sender, sendResponse) => {
-  if (message.type === 'APPLY_MASKED_PROMPT') {
-    tokenMap = { ...tokenMap, ...message.tokenMap };
-    chrome.storage.local.set({ zeroleak_token_map: tokenMap });
-
-    const target = findFallbackEditable();
-    if (target) {
-      writeInputText(target, message.maskedText);
-      removeInterceptCard();
-      createOrUpdatePill(0, true);
-      if (message.autoSubmit) {
-        triggerProgrammaticSubmit(target);
-      }
-      sendResponse({ ok: true });
-    } else {
-      sendResponse({ ok: false, error: 'No active chatbox found on this page.' });
-    }
-    return false;
-  }
-
-  if (message.type === 'REQUEST_SCAN_ACTIVE_INPUT') {
-    const target = findFallbackEditable();
-    const text = readInputText(target);
-    sendResponse({
-      text,
-      host: window.location.hostname,
-      url: window.location.href,
-    });
-    return false;
-  }
-
-  return false;
-});

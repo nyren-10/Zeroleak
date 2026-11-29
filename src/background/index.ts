@@ -1,32 +1,89 @@
-import type { ActiveDraftPayload, ExtensionMessage } from '../shared/types';
+import type {
+  AuditLogEntry,
+  CustomRule,
+  ExtensionMessage,
+  LocalScanResult,
+  ProtectionStats,
+} from '../shared/types';
 
-// Allow opening the Side Panel directly when the user clicks the extension toolbar icon
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch((err) => console.warn('[ZeroLeak] setPanelBehavior error:', err));
 
-let latestDraft: ActiveDraftPayload | null = null;
+const DEFAULT_STATS: ProtectionStats = {
+  totalScans: 0,
+  onDeviceScans: 0,
+  cloudFallbackScans: 0,
+  localGuardScans: 0,
+  totalPromptsProtected: 0,
+  totalSecretsMasked: 0,
+  cloudAudits: 0,
+  responsesRestored: 0,
+};
+
+let creatingOffscreen: Promise<void> | null = null;
+
+async function ensureOffscreenDocument(): Promise<void> {
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
+  });
+  if (contexts.length > 0) return;
+  if (creatingOffscreen) {
+    await creatingOffscreen;
+    return;
+  }
+  creatingOffscreen = chrome.offscreen
+    .createDocument({
+      url: 'offscreen.html',
+      reasons: [chrome.offscreen.Reason.DOM_PARSER],
+      justification: 'Execute Firebase AI Logic hybrid inference in background without requiring Side Panel open.',
+    })
+    .finally(() => {
+      creatingOffscreen = null;
+    });
+  await creatingOffscreen;
+}
+
+async function appendAuditLog(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
+  const res = await chrome.storage.local.get(['zeroleak_audit_logs']);
+  const prev: AuditLogEntry[] = Array.isArray(res.zeroleak_audit_logs)
+    ? res.zeroleak_audit_logs
+    : [];
+  const nextEntry: AuditLogEntry = {
+    ...entry,
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: Date.now(),
+  };
+  const updated = [nextEntry, ...prev].slice(0, 100);
+  await chrome.storage.local.set({ zeroleak_audit_logs: updated });
+}
+
+async function applyStatsDelta(deltas: Partial<ProtectionStats>) {
+  const res = await chrome.storage.local.get(['zeroleak_stats']);
+  const prev: ProtectionStats = { ...DEFAULT_STATS, ...(res.zeroleak_stats || {}) };
+  const updated: ProtectionStats = {
+    totalScans: prev.totalScans + (deltas.totalScans || 0),
+    onDeviceScans: prev.onDeviceScans + (deltas.onDeviceScans || 0),
+    cloudFallbackScans: prev.cloudFallbackScans + (deltas.cloudFallbackScans || 0),
+    localGuardScans: prev.localGuardScans + (deltas.localGuardScans || 0),
+    totalPromptsProtected:
+      prev.totalPromptsProtected + (deltas.totalPromptsProtected || 0),
+    totalSecretsMasked: prev.totalSecretsMasked + (deltas.totalSecretsMasked || 0),
+    cloudAudits: prev.cloudAudits + (deltas.cloudAudits || 0),
+    responsesRestored: prev.responsesRestored + (deltas.responsesRestored || 0),
+  };
+  await chrome.storage.local.set({ zeroleak_stats: updated });
+}
 
 chrome.runtime.onMessage.addListener(
   (message: ExtensionMessage, sender, sendResponse) => {
     if (message.type === 'OPEN_SIDEPANEL') {
       const tabId = sender.tab?.id;
       const windowId = sender.tab?.windowId;
-      if (message.triggerCloudAudit && latestDraft) {
-        latestDraft = { ...latestDraft, triggerCloudAudit: true };
-        chrome.storage.local.set({ zeroleak_latest_draft: latestDraft });
-      }
       if (tabId !== undefined) {
         chrome.sidePanel
           .open({ tabId })
-          .then(() => {
-            if (message.triggerCloudAudit) {
-              setTimeout(() => {
-                chrome.runtime.sendMessage(message).catch(() => {});
-              }, 250);
-            }
-            sendResponse({ ok: true });
-          })
+          .then(() => sendResponse({ ok: true }))
           .catch(async () => {
             if (windowId !== undefined) {
               await chrome.sidePanel.open({ windowId });
@@ -39,62 +96,126 @@ chrome.runtime.onMessage.addListener(
       return false;
     }
 
-    if (message.type === 'PROMPT_CAPTURED') {
-      latestDraft = message.payload;
-      chrome.storage.local.set({ zeroleak_latest_draft: message.payload });
-      chrome.runtime.sendMessage(message).catch(() => {});
-      sendResponse({ ok: true });
-      return false;
-    }
+    if (message.type === 'RUN_STEP1_HYBRID') {
+      (async () => {
+        try {
+          await ensureOffscreenDocument();
+          const stored = await chrome.storage.local.get(['zeroleak_custom_rules']);
+          const customRules: CustomRule[] = Array.isArray(stored.zeroleak_custom_rules)
+            ? stored.zeroleak_custom_rules
+            : [];
 
-    if (message.type === 'GET_ACTIVE_DRAFT') {
-      if (latestDraft) {
-        sendResponse({ draft: latestDraft });
-        return false;
-      }
-      chrome.storage.local.get(['zeroleak_latest_draft']).then((res) => {
-        sendResponse({ draft: res.zeroleak_latest_draft ?? null });
-      });
+          const resp = (await chrome.runtime.sendMessage({
+            type: 'OFFSCREEN_STEP1_HYBRID',
+            text: message.text,
+            maskingStyle: message.maskingStyle,
+            existingTokenMap: message.existingTokenMap,
+            customRules,
+          } satisfies ExtensionMessage)) as { ok: boolean; result?: LocalScanResult; error?: string };
+
+          if (resp?.ok && resp.result) {
+            const r = resp.result;
+            await chrome.storage.local.set({ zeroleak_latest_scan: r });
+            await applyStatsDelta({
+              totalScans: 1,
+              onDeviceScans: r.engine.mode === 'on-device' ? 1 : 0,
+              cloudFallbackScans: r.engine.mode === 'cloud-fallback' ? 1 : 0,
+              localGuardScans: r.engine.mode === 'local-regex-only' ? 1 : 0,
+            });
+            await appendAuditLog({
+              host: message.host,
+              step: 'step1-scan',
+              engineMode: r.engine.mode,
+              modelLabel: r.engine.modelLabel,
+              secretsCount: r.leaks.length,
+              latencyMs: r.engine.latencyMs,
+              tokensPreview: r.leaks.map((l) => l.placeholder),
+              details:
+                r.leaks.length > 0
+                  ? `Flagged ${r.leaks.length} sensitive item(s) locally before send`
+                  : 'Scanned draft — no sensitive leaks detected',
+            });
+          }
+          sendResponse(resp);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Background AI scan failed',
+          });
+        }
+      })();
       return true;
     }
 
-    if (message.type === 'SYNC_TOKEN_MAP') {
-      chrome.storage.local.get(['zeroleak_token_map']).then((res) => {
-        const merged = { ...(res.zeroleak_token_map || {}), ...message.tokenMap };
-        chrome.storage.local.set({ zeroleak_token_map: merged }).then(() => {
-          sendResponse({ ok: true, tokenMap: merged });
+    if (message.type === 'RUN_STEP2_CLOUD_AUDIT') {
+      (async () => {
+        try {
+          await ensureOffscreenDocument();
+          const resp = (await chrome.runtime.sendMessage({
+            type: 'OFFSCREEN_STEP2_CLOUD_AUDIT',
+            maskedPrompt: message.maskedPrompt,
+            tokenMap: message.tokenMap,
+          } satisfies ExtensionMessage)) as {
+            ok: boolean;
+            audit?: {
+              riskLevel: string;
+              reidentificationWarnings: string[];
+              rewrittenMaskedPrompt: string;
+              modelUsed: string;
+              latencyMs: number;
+            };
+            error?: string;
+          };
+
+          if (resp?.ok && resp.audit) {
+            await applyStatsDelta({ cloudAudits: 1 });
+            await appendAuditLog({
+              host: message.host,
+              step: 'step2-cloud-audit',
+              engineMode: 'cloud-audit',
+              modelLabel: resp.audit.modelUsed,
+              secretsCount: Object.keys(message.tokenMap).length,
+              latencyMs: resp.audit.latencyMs,
+              tokensPreview: Object.keys(message.tokenMap).slice(0, 6),
+              details: `Opt-in Cloud Mosaic Audit (risk: ${resp.audit.riskLevel.toUpperCase()}) • Sent masked placeholders only`,
+            });
+          }
+          sendResponse(resp);
+        } catch (err) {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Cloud audit failed',
+          });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'APPEND_AUDIT_LOG') {
+      appendAuditLog(message.entry).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === 'STATS_DELTA') {
+      applyStatsDelta(message.deltas).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+
+    if (message.type === 'RESPONSE_RESTORED') {
+      (async () => {
+        await applyStatsDelta({ responsesRestored: message.count });
+        await appendAuditLog({
+          host: message.host || 'active tab',
+          step: 'step3-restored',
+          engineMode: 'local-dom',
+          modelLabel: 'Local Vault Restore',
+          secretsCount: message.count,
+          tokensPreview: message.items?.map((i) => i.placeholder),
+          details: `Auto-restored ${message.count} placeholder(s) back to original words on-screen`,
         });
-      });
+        sendResponse({ ok: true });
+      })();
       return true;
-    }
-
-    if (message.type === 'STATS_DELTA' || message.type === 'RESPONSE_RESTORED') {
-      chrome.storage.local.get(['zeroleak_stats']).then((res) => {
-        const prev = res.zeroleak_stats || {
-          totalPromptsProtected: 0,
-          totalSecretsMasked: 0,
-          onDeviceScans: 0,
-          cloudAudits: 0,
-          responsesRestored: 0,
-        };
-        const deltas =
-          message.type === 'RESPONSE_RESTORED'
-            ? { responsesRestored: message.count }
-            : message.deltas;
-        const updated = {
-          totalPromptsProtected:
-            prev.totalPromptsProtected + (deltas.totalPromptsProtected || 0),
-          totalSecretsMasked:
-            prev.totalSecretsMasked + (deltas.totalSecretsMasked || 0),
-          onDeviceScans: prev.onDeviceScans + (deltas.onDeviceScans || 0),
-          cloudAudits: prev.cloudAudits + (deltas.cloudAudits || 0),
-          responsesRestored: prev.responsesRestored + (deltas.responsesRestored || 0),
-        };
-        chrome.storage.local.set({ zeroleak_stats: updated });
-      });
-      chrome.runtime.sendMessage(message).catch(() => {});
-      sendResponse({ ok: true });
-      return false;
     }
 
     return false;

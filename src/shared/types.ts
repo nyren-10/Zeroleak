@@ -16,7 +16,7 @@ export interface DetectedLeak {
   placeholder: string;
   category: LeakCategory;
   reason: string;
-  contextHint?: string; // Safe non-identifying descriptor to preserve LLM output quality
+  contextHint?: string;
   source: 'on-device-ai' | 'local-regex' | 'custom-watchlist' | 'cloud-fallback';
   confidence: 'high' | 'medium';
 }
@@ -32,7 +32,7 @@ export interface LocalScanResult {
   originalPrompt: string;
   maskedPrompt: string;
   leaks: DetectedLeak[];
-  tokenMap: Record<string, string>; // placeholder -> original
+  tokenMap: Record<string, string>;
   maskingStyle: MaskingStyle;
   engine: InferenceEngineStatus;
   scannedAt: number;
@@ -64,11 +64,27 @@ export interface CustomRule {
 }
 
 export interface ProtectionStats {
+  totalScans: number;
+  onDeviceScans: number;
+  cloudFallbackScans: number;
+  localGuardScans: number;
   totalPromptsProtected: number;
   totalSecretsMasked: number;
-  onDeviceScans: number;
   cloudAudits: number;
   responsesRestored: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: number;
+  host: string;
+  step: 'step1-scan' | 'step1-masked' | 'step2-cloud-audit' | 'step3-restored' | 'bypassed';
+  engineMode: 'on-device' | 'cloud-fallback' | 'local-regex-only' | 'cloud-audit' | 'local-dom';
+  modelLabel: string;
+  details: string;
+  secretsCount: number;
+  latencyMs?: number;
+  tokensPreview?: string[];
 }
 
 export interface RestoredLogItem {
@@ -82,21 +98,36 @@ export interface ActiveDraftPayload {
   host: string;
   url: string;
   updatedAt: number;
-  intercepted?: boolean;
-  triggerCloudAudit?: boolean;
 }
 
 export type ExtensionMessage =
-  | { type: 'OPEN_SIDEPANEL'; triggerCloudAudit?: boolean }
+  | { type: 'OPEN_SIDEPANEL' }
   | { type: 'PROMPT_CAPTURED'; payload: ActiveDraftPayload }
-  | { type: 'GET_ACTIVE_DRAFT' }
   | {
-      type: 'APPLY_MASKED_PROMPT';
-      maskedText: string;
-      tokenMap: Record<string, string>;
-      autoSubmit?: boolean;
+      type: 'RUN_STEP1_HYBRID';
+      text: string;
+      host: string;
+      maskingStyle: MaskingStyle;
+      existingTokenMap: Record<string, string>;
     }
-  | { type: 'SYNC_TOKEN_MAP'; tokenMap: Record<string, string> }
-  | { type: 'RESPONSE_RESTORED'; count: number; items?: RestoredLogItem[] }
-  | { type: 'REQUEST_SCAN_ACTIVE_INPUT' }
+  | {
+      type: 'OFFSCREEN_STEP1_HYBRID';
+      text: string;
+      maskingStyle: MaskingStyle;
+      existingTokenMap: Record<string, string>;
+      customRules: CustomRule[];
+    }
+  | {
+      type: 'RUN_STEP2_CLOUD_AUDIT';
+      maskedPrompt: string;
+      tokenMap: Record<string, string>;
+      host: string;
+    }
+  | {
+      type: 'OFFSCREEN_STEP2_CLOUD_AUDIT';
+      maskedPrompt: string;
+      tokenMap: Record<string, string>;
+    }
+  | { type: 'APPEND_AUDIT_LOG'; entry: Omit<AuditLogEntry, 'id' | 'timestamp'> }
+  | { type: 'RESPONSE_RESTORED'; count: number; host?: string; items?: RestoredLogItem[] }
   | { type: 'STATS_DELTA'; deltas: Partial<ProtectionStats> };

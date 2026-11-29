@@ -2,11 +2,12 @@
   "manifest_version": 3,
   "name": "ZeroLeak — Hybrid AI Privacy Firewall",
   "version": "1.0.0",
-  "description": "Two-layer privacy firewall for AI prompts. Detects & masks secrets on-device with Gemini Nano, offers opt-in Cloud Mosaic Audit via Firebase AI Logic, and auto-restores replies locally.",
+  "description": "Automatic two-layer privacy firewall for AI chatboxes. Flags & masks secrets on-device with Gemini Nano, offers opt-in Cloud Audit via Firebase AI Logic, and restores replies locally.",
   "permissions": [
     "sidePanel",
     "storage",
-    "activeTab"
+    "activeTab",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -17,7 +18,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open ZeroLeak Privacy Firewall",
+    "default_title": "ZeroLeak Trust & Activity Logs",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
