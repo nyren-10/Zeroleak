@@ -1,0 +1,49 @@
+#zeroleak-intercept-card, #zeroleak-floating-pill, #zeroleak-toast {
+  all: initial;
+  position: fixed;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  right: 16px;
+  color-scheme: light;
+  color: #252c28;
+  background: #faf9f5;
+  border: 1px solid #bcc5bb;
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  box-shadow: 0 3px 14px #25332921;
+}
+#zeroleak-intercept-card {
+  bottom: 66px;
+  width: min(390px, calc(100vw - 32px));
+  max-height: calc(100vh - 82px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 18px;
+  border-top: 3px solid #526e52;
+  border-radius: 4px;
+}
+#zeroleak-intercept-card .zl-header { margin: -18px -18px 14px; padding: 15px 18px 12px; background: #e4eddf; border-bottom: 1px solid #bdcbb7; }
+#zeroleak-intercept-card .zl-header strong { display: block; font: 23px/1.2 Georgia, serif; color: #252c28; }
+#zeroleak-intercept-card .zl-header small { color: #566259; font: 12px/1.5 "Segoe UI", sans-serif; }
+#zeroleak-intercept-card .zl-matches { margin: 12px 0; border-bottom: 1px solid #d6dad1; padding-bottom: 9px; }
+#zeroleak-intercept-card .zl-match { display: block; padding: 4px 0 4px 9px; border-left: 2px solid #c39352; font-size: 12px; }
+#zeroleak-intercept-card code { color: #275847; background: transparent; font: 12px/1.5 Consolas, monospace; }
+#zeroleak-intercept-card .zl-mode, #zeroleak-intercept-card .zl-secondary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 10px; }
+#zeroleak-intercept-card .zl-mode { font-size: 13px; font-weight: 600; }
+#zeroleak-intercept-card .zl-preview { margin: 5px 0 12px; border-left: 2px solid #819884; padding: 9px 12px; background: #eef1e9; white-space: pre-wrap; overflow: auto; max-height: 145px; font: 13px/1.55 Consolas, monospace; }
+#zeroleak-intercept-card button { appearance: none; border: 0; border-radius: 2px; background: transparent; color: #275847; text-decoration: underline; text-underline-offset: 3px; font: 13px/1.4 "Segoe UI", sans-serif; padding: 6px 0; cursor: pointer; }
+#zeroleak-intercept-card button:focus-visible, #zeroleak-floating-pill:focus-visible { outline: 2px solid #275847; outline-offset: 2px; }
+#zeroleak-intercept-card button:disabled { opacity: .65; cursor: default; }
+#zeroleak-intercept-card .zl-send { width: 100%; background: #275847; color: white; font-weight: 600; padding: 9px; text-decoration: none; margin-bottom: 4px; }
+#zeroleak-intercept-card .zl-result { margin-bottom: 12px; font-size: 13px; }
+#zeroleak-intercept-card .zl-result strong { display: block; }
+#zeroleak-floating-pill, #zeroleak-toast { bottom: 16px; padding: 7px 11px; border-radius: 4px; font-size: 12px; }
+#zeroleak-floating-pill { cursor: pointer; font-weight: 600; }
+#zeroleak-floating-pill::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: #377555; }
+#zeroleak-floating-pill[data-alert=true]::before { background: #a15a14; }
+#zeroleak-toast { bottom: 60px; pointer-events: none; }
+
+#zeroleak-intercept-card .zl-secondary button:first-child { color: #375b76; }
+#zeroleak-intercept-card .zl-result { border-left: 3px solid #6e879b; background: #eaf0f3; padding: 8px 10px; }
+#zeroleak-intercept-card .zl-result[data-attention=true] { background: #f7edd9; border-color: #aa7736; }
+#zeroleak-floating-pill { background: #e4eddf; border-color: #adbfab; }
+#zeroleak-floating-pill[data-alert=true] { background: #f7edd9; border-color: #cda56e; }

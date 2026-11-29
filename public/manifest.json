@@ -18,7 +18,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "ZeroLeak Trust & Activity Logs",
+    "default_title": "Open ZeroLeak activity",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -36,6 +36,7 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
+      "css": ["review.css"],
       "run_at": "document_idle"
     }
   ]

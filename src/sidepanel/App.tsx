@@ -1,16 +1,5 @@
 import { useEffect, useState } from 'react';
-import {
-  ShieldCheck,
-  Cpu,
-  Cloud,
-  Unlock,
-  Lock,
-  Activity,
-  ChevronDown,
-  ChevronUp,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { ShieldCheck, ChevronDown, Bookmark, Radar, History } from 'lucide-react';
 import {
   checkChromeOnDeviceAvailability,
   DEFAULT_POLICY,
@@ -51,30 +40,13 @@ function formatTime(ts: number): string {
   });
 }
 
-function engineBadgeStyle(mode: AuditLogEntry['engineMode']) {
-  if (mode === 'on-device') {
-    return {
-      label: 'On-Device',
-      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-    };
-  }
-  if (mode === 'cloud-fallback' || mode === 'cloud-audit') {
-    return {
-      label: mode === 'cloud-audit' ? 'Cloud Audit' : 'Cloud Fallback',
-      cls: 'bg-sky-500/15 text-sky-300 border-sky-500/40',
-    };
-  }
-  if (mode === 'local-dom') {
-    return {
-      label: 'Local Browser',
-      cls: 'bg-purple-500/15 text-purple-300 border-purple-500/40',
-    };
-  }
-  return {
-    label: 'Local Guard',
-    cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-  };
-}
+const engineNames: Record<AuditLogEntry['engineMode'], string> = {
+  'on-device': 'On device',
+  'cloud-fallback': 'Cloud fallback',
+  'cloud-audit': 'Cloud check',
+  'local-dom': 'Browser',
+  'local-regex-only': 'Local rules',
+};
 
 export default function App() {
   const [stats, setStats] = useState<ProtectionStats>(DEFAULT_STATS);
@@ -187,262 +159,70 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Read-Only Trust Header */}
-      <header className="border-b border-slate-800/80 bg-slate-900/90 px-4 py-3.5 backdrop-blur">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-tight text-white">ZeroLeak</h1>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Auto-Guard On
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Read-Only Transparency & Audit Logs
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Live Environment Summary Strip */}
-        <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/90 px-3 py-2 flex items-center justify-between text-[11px]">
-          <div className="flex items-center gap-1.5 text-slate-300">
-            <Cpu className="w-3.5 h-3.5 text-emerald-400" />
-            <span>
-              Primary AI:{' '}
-              <strong className="text-white">
-                {nanoState === 'available'
-                  ? 'Gemini Nano (On-Device)'
-                  : `Hybrid (${policy.fallbackModelName} fallback)`}
-              </strong>
-            </span>
-          </div>
-          {nanoState === 'downloadable' && (
-            <button
-              type="button"
-              onClick={handleEnableNano}
-              className="rounded bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30 cursor-pointer"
-            >
-              {warmupPct !== null ? `${warmupPct}%` : 'Download Nano'}
-            </button>
-          )}
-        </div>
+    <main className="panel">
+      <header className="cover">
+        <div className="masthead"><ShieldCheck size={21} aria-hidden="true" /><span>ZeroLeak</span></div>
+        <h1>Privacy report</h1>
+        <div className="paper-mark" aria-hidden="true"><i /><b /><span /></div>
+        <dl className="headline-stats">
+          <div><dt>Prompts protected</dt><dd>{stats.totalPromptsProtected.toLocaleString()}</dd></div>
+          <div><dt>Secrets masked</dt><dd>{stats.totalSecretsMasked.toLocaleString()}</dd></div>
+        </dl>
       </header>
-
-      <main className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* Read-Only Trust Metrics */}
-        <section className="grid grid-cols-2 gap-2.5">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="flex items-center justify-between text-slate-400 text-[11px]">
-              <span>Total Scans</span>
-              <Activity className="w-3.5 h-3.5 text-slate-500" />
-            </div>
-            <div className="mt-1 text-xl font-bold text-white">{stats.totalScans}</div>
-            <div className="mt-1 text-[10px] text-slate-400">
-              {stats.onDeviceScans} local AI · {stats.cloudFallbackScans} fallback ·{' '}
-              {stats.localGuardScans} regex
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="flex items-center justify-between text-slate-400 text-[11px]">
-              <span>Secrets Masked</span>
-              <Lock className="w-3.5 h-3.5 text-emerald-400" />
-            </div>
-            <div className="mt-1 text-xl font-bold text-emerald-400">
-              {stats.totalSecretsMasked}
-            </div>
-            <div className="mt-1 text-[10px] text-slate-400">
-              Across {stats.totalPromptsProtected} prompt(s)
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="flex items-center justify-between text-slate-400 text-[11px]">
-              <span>Opt-In Cloud Audits</span>
-              <Cloud className="w-3.5 h-3.5 text-sky-400" />
-            </div>
-            <div className="mt-1 text-xl font-bold text-sky-400">{stats.cloudAudits}</div>
-            <div className="mt-1 text-[10px] text-slate-400">
-              Masked tokens only · {policy.cloudModelName}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="flex items-center justify-between text-slate-400 text-[11px]">
-              <span>Replies Restored</span>
-              <Unlock className="w-3.5 h-3.5 text-purple-400" />
-            </div>
-            <div className="mt-1 text-xl font-bold text-purple-400">
-              {stats.responsesRestored}
-            </div>
-            <div className="mt-1 text-[10px] text-slate-400 flex items-center justify-between gap-2">
-              <span>{armedCount} secret(s) in local vault</span>
-              {armedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setArmedCount(0);
-                    await chrome.storage?.local?.set({ zeroleak_token_map: {} });
-                  }}
-                  className="text-[10px] text-slate-400 hover:text-rose-300 underline cursor-pointer"
-                >
-                  Reset Vault
-                </button>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* Live Chronological Audit Feed */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                Activity & Model Audit Log <span className="text-[10px] font-normal text-slate-500">(Newest first)</span>
-              </h2>
-              <p className="text-[10px] text-slate-500">
-                Raw secret text is never stored or uploaded — placeholders only.
-              </p>
-            </div>
-            {logs.length > 0 && (
-              <button
-                type="button"
-                onClick={handleClearLogs}
-                className="text-[11px] text-slate-400 hover:text-rose-300 cursor-pointer"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-
-          {logs.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
-              Just chat normally in ChatGPT, Claude, Gemini, or the Sandbox. Every scan,
-              mask, cloud check, and local restore appears here automatically.
-            </div>
-          ) : (
-            <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-              {logs.map((item) => {
-                const badge = engineBadgeStyle(item.engineMode);
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-lg border border-slate-800/90 bg-slate-950/90 p-2.5 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {item.host} · {formatTime(item.timestamp)}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-slate-200">{item.details}</p>
-
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-                      <span className="font-mono truncate">
-                        Model: {item.modelLabel}
-                        {item.latencyMs !== undefined ? ` (${item.latencyMs}ms)` : ''}
-                      </span>
-                    </div>
-
-                    {item.tokensPreview && item.tokensPreview.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {item.tokensPreview.slice(0, 5).map((tok, i) => (
-                          <code
-                            key={`${tok}-${i}`}
-                            className="rounded bg-slate-900 border border-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300 font-mono"
-                          >
-                            {tok}
-                          </code>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* Minimal Collapsible Custom Watchlist (Hidden by default to keep UI clutter-free) */}
-        <section className="rounded-xl border border-slate-800/80 bg-slate-900/40 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowWatchlist((v) => !v)}
-            className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-300 hover:bg-slate-900/70 cursor-pointer"
-          >
-            <span>Custom Secret Watchlist ({customRules.length})</span>
-            {showWatchlist ? (
-              <ChevronUp className="w-4 h-4 text-slate-500" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-500" />
-            )}
-          </button>
-
-          {showWatchlist && (
-            <div className="p-3.5 pt-1 space-y-2.5 border-t border-slate-800/80">
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newKeyword}
-                  onChange={(e) => setNewKeyword(e.target.value)}
-                  placeholder="Add keyword (e.g. Project Apollo)"
-                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                />
-                <select
-                  value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value as LeakCategory)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
-                >
-                  <option value="ORG">ORG</option>
-                  <option value="PERSON">PERSON</option>
-                  <option value="CUSTOM">CUSTOM</option>
-                  <option value="SECRET">SECRET</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddRule}
-                  className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1.5 text-slate-950 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
-
-              {customRules.map((rule) => (
-                <div
-                  key={rule.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs"
-                >
-                  <span>
-                    {rule.keyword}{' '}
-                    <span className="text-[10px] text-emerald-400 font-mono">
-                      [{rule.category}]
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteRule(rule.id)}
-                    className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
-    </div>
+      <section aria-labelledby="activity-title">
+        <div className="section-heading">
+          <h2 id="activity-title"><History size={17} aria-hidden="true" />Activity</h2>
+          {logs.length > 0 && <button onClick={handleClearLogs}>Clear log</button>}
+        </div>
+        {logs.length === 0 ? (
+          <p className="empty">Your next scan will appear here.</p>
+        ) : (
+          <ol className="journal">
+            {logs.map(item => (
+              <li key={item.id} data-engine={item.engineMode}>
+                <div className="entry-meta"><time>{formatTime(item.timestamp)}</time><span>{item.host}</span></div>
+                <p>{item.details}</p>
+                <small>{engineNames[item.engineMode]} · {item.modelLabel}{item.latencyMs !== undefined && ` · ${item.latencyMs} ms`}</small>
+                {!!item.tokensPreview?.length && <div className="tokens">{item.tokensPreview.slice(0, 5).map((token, i) => <code key={i}>{token}</code>)}</div>}
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+      <section aria-labelledby="scanner-title">
+        <h2 id="scanner-title"><Radar size={17} aria-hidden="true" />Scanner</h2>
+        <dl className="scan-counts">
+          <div><dt>Scans</dt><dd>{stats.totalScans.toLocaleString()}</dd></div>
+          <div><dt>Cloud checks</dt><dd>{stats.cloudAudits.toLocaleString()}</dd></div>
+          <div><dt>Replies restored</dt><dd>{stats.responsesRestored.toLocaleString()}</dd></div>
+        </dl>
+        <p>{nanoState === 'checking...' ? 'Checking on-device availability…' : nanoState === 'available' ? 'Gemini Nano is available on this device.' : `Cloud fallback model: ${policy.fallbackModelName}`}</p>
+        <div className="scan-key">
+          <span>{stats.onDeviceScans} on device</span><span>{stats.cloudFallbackScans} cloud fallback</span><span>{stats.localGuardScans} rule-based</span>
+        </div>
+        {nanoState === 'downloadable' && <p><button onClick={handleEnableNano} disabled={warmupPct !== null}>{warmupPct === null ? 'Download Gemini Nano' : `Downloading… ${warmupPct}%`}</button></p>}
+        <p className="vault">{armedCount} saved {armedCount === 1 ? 'replacement' : 'replacements'}
+          {armedCount > 0 && <button onClick={async () => {
+            await chrome.storage?.local?.set({ zeroleak_token_map: {} });
+            setArmedCount(0);
+          }}>Clear vault</button>}
+        </p>
+      </section>
+      <section>
+        <h2><button className="disclosure" aria-expanded={showWatchlist} onClick={() => setShowWatchlist(v => !v)}>
+          <Bookmark size={17} aria-hidden="true" />Watchlist <span>{customRules.length}</span><ChevronDown size={16} />
+        </button></h2>
+        {showWatchlist && <>
+          <form onSubmit={e => { e.preventDefault(); void handleAddRule(); }}>
+            <label>Word or phrase<input value={newKeyword} onChange={e => setNewKeyword(e.target.value)} placeholder="e.g. Project Apollo" /></label>
+            <div className="form-row"><label>Mask as<select value={newCategory} onChange={e => setNewCategory(e.target.value as LeakCategory)}>
+              <option value="ORG">Organization</option><option value="PERSON">Person</option><option value="CUSTOM">Custom</option><option value="SECRET">Secret</option>
+            </select></label><button className="add" disabled={!newKeyword.trim()}>Add term</button></div>
+          </form>
+          <ul className="rules">{customRules.map(rule => <li key={rule.id}><span>{rule.keyword} <small>{rule.category}</small></span>
+            <button aria-label={`Remove ${rule.keyword}`} onClick={() => handleDeleteRule(rule.id)}>Remove</button></li>)}</ul>
+        </>}
+      </section>
+    </main>
   );
 }
