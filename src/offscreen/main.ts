@@ -27,7 +27,8 @@ chrome.runtime.onMessage.addListener(
         cachedPolicy,
         false,
         message.existingTokenMap,
-        message.maskingStyle
+        message.maskingStyle,
+        message.priority || 'submit'
       )
         .then((result) => sendResponse({ ok: true, result }))
         .catch((err) =>

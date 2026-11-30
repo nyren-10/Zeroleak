@@ -110,6 +110,7 @@ export type ExtensionMessage =
       host: string;
       maskingStyle: MaskingStyle;
       existingTokenMap: Record<string, string>;
+      priority?: 'live' | 'submit';
     }
   | {
       type: 'OFFSCREEN_STEP1_HYBRID';
@@ -117,6 +118,7 @@ export type ExtensionMessage =
       maskingStyle: MaskingStyle;
       existingTokenMap: Record<string, string>;
       customRules: CustomRule[];
+      priority?: 'live' | 'submit';
     }
   | {
       type: 'RUN_STEP2_CLOUD_AUDIT';

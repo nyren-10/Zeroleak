@@ -44,6 +44,42 @@ function getNextCategoryIndex(
   return counters[prefix];
 }
 
+const GENERIC_TASK_STOPWORDS = new Set([
+  'summarize', 'summarise', 'explain', 'compare', 'write', 'draft', 'rewrite',
+  'check', 'review', 'analyze', 'analyse', 'help', 'please', 'thanks', 'thank',
+  'note', 'notes', 'text', 'prompt', 'email', 'message', 'letter', 'report',
+  'the', 'this', 'that', 'these', 'those', 'here', 'there', 'today', 'tomorrow',
+  'yesterday', 'years', 'year', 'months', 'month', 'weeks', 'week', 'days', 'day',
+]);
+
+function resolveExactSubstring(originalPrompt: string, rawNeedle: string): string | null {
+  const trimmed = rawNeedle.trim();
+  if (trimmed.length < 2) return null;
+  if (originalPrompt.includes(trimmed)) return trimmed;
+
+  // Case-insensitive exact match (extracts original casing from prompt)
+  const ciMatch = new RegExp(escapeRegExp(trimmed), 'i').exec(originalPrompt);
+  if (ciMatch) return ciMatch[0];
+
+  // Punctuation / whitespace normalized match (e.g., "Mrs Verma" -> "Mrs. Verma", "$5000" -> "$5,000")
+  const tokens = trimmed.split(/[\s.,;:'"-]+/).filter(Boolean);
+  if (tokens.length >= 1 && tokens.length <= 6) {
+    const joined = tokens.map(escapeRegExp).join('[\\s.,;:\'"-]*');
+    const flexMatch = new RegExp(`(?<!\\w)${joined}(?!\\w)`, 'i').exec(originalPrompt);
+    if (flexMatch && flexMatch[0].length <= trimmed.length * 2.2) {
+      return flexMatch[0];
+    }
+  }
+  return null;
+}
+
+function getCandidatePriority(c: LeakCandidate): number {
+  if (c.source === 'custom-watchlist') return 4;
+  if (c.source === 'local-regex' && c.confidence === 'high') return 3;
+  if (c.source === 'on-device-ai' || c.source === 'cloud-fallback') return 2;
+  return 1; // local-regex medium (heuristic cues, unlabeled phone guesses)
+}
+
 /**
  * Deduplicates overlapping candidates, assigns sequential non-colliding placeholders
  * (preserving existing mappings across multi-turn chats), and optionally embeds a
@@ -75,22 +111,31 @@ export function buildMaskedPrompt(
 
   const uniqueMap = new Map<string, LeakCandidate>();
   for (const c of candidates) {
-    const trimmed = c.original.trim();
-    if (trimmed.length < 2) continue;
-    if (/^\[[A-Z]+_\d+(?:\s*\([^\]]*\))?\]$/.test(trimmed)) continue;
-    if (!originalPrompt.includes(trimmed)) continue;
+    const rawTrimmed = c.original.trim();
+    if (rawTrimmed.length < 2) continue;
+    if (/^\[[A-Z]+_\d+(?:\s*\([^\]]*\))?\]$/.test(rawTrimmed)) continue;
 
-    const key = trimmed.toLowerCase();
+    const resolved = resolveExactSubstring(originalPrompt, rawTrimmed);
+    if (!resolved) continue;
+
+    if (
+      c.source !== 'custom-watchlist' &&
+      GENERIC_TASK_STOPWORDS.has(resolved.toLowerCase())
+    ) {
+      continue;
+    }
+
+    const key = resolved.toLowerCase();
     const existing = uniqueMap.get(key);
     if (!existing) {
-      uniqueMap.set(key, { ...c, original: trimmed });
+      uniqueMap.set(key, { ...c, original: resolved });
     } else {
-      // Preserve any contextHint while favoring deterministic sources
-      const mergedHint = existing.contextHint || c.contextHint;
-      const preferNew = c.source === 'custom-watchlist' || c.source === 'local-regex';
+      const winner = getCandidatePriority(c) > getCandidatePriority(existing) ? c : existing;
+      const loser = winner === c ? existing : c;
+      const mergedHint = winner.contextHint || loser.contextHint;
       uniqueMap.set(key, {
-        ...(preferNew ? c : existing),
-        original: trimmed,
+        ...winner,
+        original: resolved,
         contextHint: mergedHint,
       });
     }
@@ -108,8 +153,15 @@ export function buildMaskedPrompt(
   const tempAssignments: Array<{ marker: string; placeholder: string }> = [];
 
   sorted.forEach((candidate, idx) => {
-    const pattern = new RegExp(escapeRegExp(candidate.original), 'g');
+    const startsWord = /^\w/.test(candidate.original);
+    const endsWord = /\w$/.test(candidate.original);
+    const escaped = escapeRegExp(candidate.original);
+    const pattern = new RegExp(
+      `${startsWord ? '(?<![A-Za-z0-9_])' : ''}${escaped}${endsWord ? '(?![A-Za-z0-9_])' : ''}`,
+      'g'
+    );
     if (!pattern.test(maskedPrompt)) return;
+    pattern.lastIndex = 0;
 
     const prefix = CATEGORY_PREFIX[candidate.category] || 'SECRET';
     const reused = existingByOriginal.get(candidate.original.toLowerCase());

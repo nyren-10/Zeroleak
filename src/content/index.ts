@@ -380,7 +380,9 @@ function showInterceptCard(
 
   const maskSendBtn = document.createElement('button');
   maskSendBtn.type = 'button';
-  maskSendBtn.textContent = 'Send masked draft';
+  maskSendBtn.textContent = pendingAiRefine
+    ? 'Send current draft (AI scanning…)'
+    : 'Send masked draft';
   maskSendBtn.className = 'zl-send';
 
   const completeMaskAndSend = () => {
@@ -556,7 +558,7 @@ function showInterceptCard(
   document.documentElement.appendChild(card);
 
   // If opened from 0ms local guard before AI finished, silently refine with Gemini Nano / Hybrid AI live
-  if (pendingAiRefine && originalText.trim().length >= 12) {
+  if (pendingAiRefine && originalText.trim().length >= 6) {
     try {
       chrome.runtime.sendMessage(
         {
@@ -565,14 +567,23 @@ function showInterceptCard(
           host: window.location.hostname,
           maskingStyle: currentStyle,
           existingTokenMap: tokenMap,
+          priority: 'submit',
         } satisfies ExtensionMessage,
         (resp: { ok: boolean; result?: LocalScanResult } | undefined) => {
-          if (chrome.runtime.lastError || !document.contains(card) || cloudApplied) return;
+          if (chrome.runtime.lastError || !document.contains(card) || cloudApplied) {
+            if (document.contains(card) && !cloudApplied) {
+              maskSendBtn.textContent = 'Send masked draft';
+              renderHeader(currentEngineLabel);
+            }
+            return;
+          }
           if (!resp?.ok || !resp.result) {
+            maskSendBtn.textContent = 'Send masked draft';
             renderHeader(currentEngineLabel);
             return;
           }
           const aiRes = resp.result;
+          latestScanCache = aiRes;
           currentEngineLabel = aiRes.engine.modelLabel;
           currentEngineMode = aiRes.engine.mode;
           currentLatencyMs = aiRes.engine.latencyMs;
@@ -581,10 +592,12 @@ function showInterceptCard(
             built = buildForStyle(currentStyle);
             renderMaskState();
           }
+          maskSendBtn.textContent = cloudApplied ? 'Send revised draft' : 'Send masked draft';
           renderHeader(currentEngineLabel);
         }
       );
     } catch {
+      maskSendBtn.textContent = 'Send masked draft';
       renderHeader(currentEngineLabel);
     }
   }
@@ -663,8 +676,8 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
   };
 
   const timer = window.setTimeout(
-    () => finish(null, false, 'On-device AI scan timed out after 26s.'),
-    26_000
+    () => finish(null, false, 'On-device AI scan timed out after 30s.'),
+    30_000
   );
   try {
     chrome.runtime.sendMessage(
@@ -674,6 +687,7 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
         host: window.location.hostname,
         maskingStyle,
         existingTokenMap: tokenMap,
+        priority: 'submit',
       } satisfies ExtensionMessage,
       (resp: { ok: boolean; result?: LocalScanResult; error?: string } | undefined) => {
         if (chrome.runtime.lastError) {
@@ -684,6 +698,7 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
           finish(null, false, resp?.error || 'Could not complete AI check.');
           return;
         }
+        latestScanCache = resp.result;
         finish(resp.result, resp.result.leaks.length === 0);
       }
     );
@@ -711,6 +726,14 @@ function createOrUpdatePill(quickCount: number, hasText: boolean) {
     });
 
     document.documentElement.appendChild(pill);
+  }
+
+  const contextAlive = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+  if (!contextAlive) {
+    pill.dataset.alert = 'true';
+    pill.title = 'ZeroLeak was updated — refresh this tab (Ctrl+R) to reconnect AI';
+    pill.textContent = 'ZeroLeak updated · Refresh tab';
+    return;
   }
 
   pill.dataset.alert = String(quickCount > 0);
@@ -784,7 +807,7 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
   }
 
   // If 0ms regex didn't flag anything and AI hasn't scanned this draft yet, pause briefly for Gemini Nano AI check
-  if (!isCacheForThisText && text.length >= 15) {
+  if (!isCacheForThisText && text.length >= 6) {
     e.preventDefault();
     e.stopImmediatePropagation();
     showPendingAiScanCard(editable, text);
@@ -831,22 +854,25 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     return false;
   }
 
-  // Note: use word-boundary checks so Angular's "mat-mdc-tooltip-trigger" doesn't match "tool"!
-  const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`;
-  if (EXCLUDED_BUTTON_WORDS_RE.test(attrs)) {
+  // Check semantic labels separately from CSS className so utility classes like "model-submit" don't suppress real Send buttons
+  const semanticLabel = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''}`;
+  if (EXCLUDED_BUTTON_WORDS_RE.test(semanticLabel)) {
     return false;
   }
-  const lower = attrs.toLowerCase();
-  // Explicit Send/Submit buttons anywhere in the composer region
+  const lowerSemantic = semanticLabel.toLowerCase();
   if (
-    lower.includes('send') ||
-    lower.includes('submit') ||
+    lowerSemantic.includes('send') ||
+    lowerSemantic.includes('submit') ||
     btn.getAttribute('type') === 'submit' ||
     btn.id === 'composer-submit-button'
   ) {
     return true;
   }
-  // Icon-only button in same composer wrapper on the right/bottom side
+
+  // Fallback for icon-only Send buttons inside the same composer wrapper on the right side
+  if (EXCLUDED_BUTTON_WORDS_RE.test(String(btn.className || ''))) {
+    return false;
+  }
   if (!isButtonNearEditable(btn, editable)) {
     return false;
   }
@@ -955,9 +981,9 @@ function processEditableActivity(editable: HTMLElement | null) {
 
   window.clearTimeout(scanDebounce);
   scanDebounce = window.setTimeout(() => {
-    if (!activeEditable) return;
+    if (!activeEditable || typeof chrome === 'undefined' || !chrome.runtime?.id) return;
     const latestText = readInputText(activeEditable).trim();
-    if (!latestText || latestText.length < 12 || latestText === lastHybridTextSent) return;
+    if (!latestText || latestText.length < 16 || latestText === lastHybridTextSent) return;
     lastHybridTextSent = latestText;
 
     try {
@@ -968,12 +994,13 @@ function processEditableActivity(editable: HTMLElement | null) {
           host: window.location.hostname,
           maskingStyle,
           existingTokenMap: tokenMap,
+          priority: 'live',
         } satisfies ExtensionMessage)
         .catch(() => {});
     } catch {
       // Ignore stale extension context
     }
-  }, 650);
+  }, 1600);
 }
 
 function handleInputActivity(e: Event) {

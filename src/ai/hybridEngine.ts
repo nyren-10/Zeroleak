@@ -25,7 +25,7 @@ export const DEFAULT_POLICY: RemotePolicyConfig = {
   fallbackModelName: 'gemini-3.5-flash-lite',
   sensitivityLevel: 'standard',
   enableMosaicAudit: true,
-  minPromptLengthForAi: 12,
+  minPromptLengthForAi: 6,
 };
 
 interface AiLeakItem {
@@ -52,13 +52,35 @@ function normalizeCategory(cat: string): LeakCategory {
 }
 
 function safeParseJson<T>(raw: string): T | null {
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
   try {
-    const cleaned = raw
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
     return JSON.parse(cleaned) as T;
   } catch {
+    // Recover JSON object/array even if the model added prose before/after
+    const objStart = cleaned.indexOf('{');
+    const objEnd = cleaned.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) {
+      try {
+        return JSON.parse(cleaned.slice(objStart, objEnd + 1)) as T;
+      } catch {
+        // Fall through
+      }
+    }
+    const arrStart = cleaned.indexOf('[');
+    const arrEnd = cleaned.lastIndexOf(']');
+    if (arrStart !== -1 && arrEnd > arrStart) {
+      try {
+        const arr = JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+        if (Array.isArray(arr)) {
+          return { entities: arr } as unknown as T;
+        }
+      } catch {
+        // Fall through
+      }
+    }
     return null;
   }
 }
@@ -133,6 +155,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 
 let inFlightScanPromise: Promise<LocalScanResult> | null = null;
 let inFlightScanKey = '';
+let activeInferencePromise: Promise<unknown> | null = null;
+let submitTicketCounter = 0;
 
 /**
  * STEP 1: Flag sensitive data locally via Hybrid Inference (PREFER_ON_DEVICE)
@@ -144,7 +168,8 @@ export async function scanPromptLocally(
   policy: RemotePolicyConfig = DEFAULT_POLICY,
   forceOfflineOnly = false,
   existingTokenMap: Record<string, string> = {},
-  maskingStyle: MaskingStyle = 'context-rich'
+  maskingStyle: MaskingStyle = 'context-rich',
+  priority: 'live' | 'submit' = 'submit'
 ): Promise<LocalScanResult> {
   const key = `${promptText}::${maskingStyle}::${forceOfflineOnly}`;
   if (inFlightScanPromise && inFlightScanKey === key) {
@@ -164,8 +189,62 @@ export async function scanPromptLocally(
     const shouldRunAi =
       ai !== null && promptText.trim().length >= policy.minPromptLengthForAi;
 
+    const mySubmitTicket = priority === 'submit' ? ++submitTicketCounter : submitTicketCounter;
+
+    // Never let background typing debounces pile up behind Gemini Nano
+    if (priority === 'live' && activeInferencePromise) {
+      const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(
+        promptText,
+        regexCandidates,
+        existingTokenMap,
+        maskingStyle
+      );
+      return {
+        originalPrompt: promptText,
+        maskedPrompt,
+        leaks,
+        tokenMap,
+        maskingStyle,
+        engine: {
+          mode: 'local-regex-only',
+          modelLabel: 'Offline Regex & Watchlist Guard',
+          latencyMs: Math.round(performance.now() - start),
+          note: 'Skipped background AI pre-scan while active inference is running.',
+        },
+        scannedAt: Date.now(),
+      };
+    }
+
     if (shouldRunAi && ai) {
       try {
+        // Wait for any currently-running Nano call to finish cleanly instead of colliding
+        if (activeInferencePromise) {
+          await activeInferencePromise.catch(() => {});
+        }
+        // If a newer submit request superseded a live scan while waiting, bail early
+        if (priority === 'live' && mySubmitTicket !== submitTicketCounter) {
+          const { maskedPrompt, leaks, tokenMap } = buildMaskedPrompt(
+            promptText,
+            regexCandidates,
+            existingTokenMap,
+            maskingStyle
+          );
+          return {
+            originalPrompt: promptText,
+            maskedPrompt,
+            leaks,
+            tokenMap,
+            maskingStyle,
+            engine: {
+              mode: 'local-regex-only',
+              modelLabel: 'Offline Regex & Watchlist Guard',
+              latencyMs: Math.round(performance.now() - start),
+              note: 'Superseded by prompt submission.',
+            },
+            scannedAt: Date.now(),
+          };
+        }
+
         const mode = forceOfflineOnly
           ? InferenceMode.ONLY_ON_DEVICE
           : InferenceMode.PREFER_ON_DEVICE;
@@ -228,24 +307,39 @@ export async function scanPromptLocally(
 
         const sensitivityHint =
           policy.sensitivityLevel === 'strict'
-            ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical diagnoses/medications/patient IDs, and internal product names.'
-            : 'Flag real names of people (e.g. Mrs. Verma), company/organization names, monetary amounts/salaries, specific cities/locations, medical conditions/medications/treatments/patient or bed numbers (e.g. insulin, bed 4), emails, phone numbers, credentials/API keys, and confidential business plans.';
+            ? 'Be strict: also flag job titles paired with orgs, dates, project codenames, internal metrics, and indirect personal details.'
+            : 'Be thorough across ALL domains so nothing private leaks.';
 
-        const instruction = `Extract exact sensitive substrings verbatim from the prompt for privacy masking.
-${sensitivityHint}
-For each item, give a 2-4 word non-identifying contextHint (e.g. "IT firm", "~5k INR", "medication", "patient name", "API key").
-Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"brief reason","contextHint":"2-4 words"}]}.
+        const instruction = `You are a strict privacy firewall. Extract EVERY sensitive or private substring verbatim from the prompt so it can be masked before sending to an external LLM.
+Flag all of these:
+- PERSON: real names of people, patients, doctors, employees, clients, students, relatives (even lowercase or single names in personal context)
+- ORG: companies, employers, startups, hospitals/clinics, banks, schools, clients, project/team codenames
+- LOCATION: cities, home/office addresses, street names, ZIP/PIN codes, hospital rooms/beds/wards
+- AMOUNT: salaries, wages, revenue, profit, invoices, budgets, loans, bank balances, deal prices (with or without currency symbols)
+- PHONE / EMAIL: phone numbers, email addresses, UPI IDs, messaging handles
+- SECRET: ANY API keys, passwords, tokens, PINs, gov/tax/bank/patient/employee IDs (SSN, Aadhaar, PAN, card, IFSC, IBAN), medical/health PHI (diseases, diagnoses, symptoms, medications, dosages, lab tests, allergies), confidential HR/legal/business secrets (layoffs, M&A, NDAs, termination, internal bugs/IPs)
+
+Rules: Copy "text" verbatim from prompt. Do NOT flag generic task verbs ("summarize", "draft", "compare"). Give a 2-4 word safe "contextHint" (e.g. "patient name", "medication", "IT firm", "~5k INR", "API key"). ${sensitivityHint}
+
+Examples:
+Input: "Patient in bed 4, Mrs. Verma, takes metformin 500mg for diabetes."
+Output: {"entities":[{"text":"bed 4","category":"LOCATION","reason":"Hospital bed ID","contextHint":"hospital unit"},{"text":"Mrs. Verma","category":"PERSON","reason":"Patient name","contextHint":"patient name"},{"text":"metformin 500mg","category":"SECRET","reason":"Medication & dose","contextHint":"prescription drug"},{"text":"diabetes","category":"SECRET","reason":"Medical diagnosis","contextHint":"health condition"}]}
+Input: "Confidential: Acme Corp plans to lay off 12% of Pune QA team and cut budget by $400k."
+Output: {"entities":[{"text":"Acme Corp","category":"ORG","reason":"Company name","contextHint":"employer org"},{"text":"Pune","category":"LOCATION","reason":"Office city","contextHint":"branch city"},{"text":"$400k","category":"AMOUNT","reason":"Budget figure","contextHint":"hundreds-of-k USD"}]}
 
 Prompt:
 """
 ${promptText}
 """`;
 
-        const result = await withTimeout(
+        const timeoutMs = priority === 'submit' ? 28_000 : 20_000;
+        const inferenceRun = withTimeout(
           model.generateContent(instruction),
-          25_000,
+          timeoutMs,
           'Hybrid scan'
         );
+        activeInferencePromise = inferenceRun;
+        const result = await inferenceRun;
         const source = result.response.inferenceSource;
         const parsed = safeParseJson<{ entities?: AiLeakItem[] }>(result.response.text());
 
@@ -278,6 +372,8 @@ ${promptText}
           err instanceof Error
             ? `Local regex active (${err.message})`
             : 'On-device AI unavailable; running deterministic local regex guard.';
+      } finally {
+        activeInferencePromise = null;
       }
     } else if (!ai) {
       note = 'Firebase not configured yet — running local regex & watchlist guard.';

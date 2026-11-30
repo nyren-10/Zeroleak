@@ -151,8 +151,9 @@ chrome.runtime.onMessage.addListener(
               maskingStyle: message.maskingStyle,
               existingTokenMap: message.existingTokenMap,
               customRules,
+              priority: message.priority || 'submit',
             } satisfies ExtensionMessage,
-            26_000
+            29_000
           );
 
           if (resp?.ok && resp.result) {
