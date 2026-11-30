@@ -1,77 +1,149 @@
-# 🛡️ ZeroLeak — Hybrid AI Privacy Firewall
+# ZeroLeak — Hybrid AI Privacy Firewall
 
-> **#BuildHybridAI 2026 Submission** • Built with **Firebase AI Logic** (`InferenceMode.PREFER_ON_DEVICE`), **Gemini Nano**, **App Check**, **Auth**, **Firestore**, **Remote Config**, and **Firebase Hosting**.
+**ZeroLeak** is a Manifest V3 Chrome Extension and web sandbox that protects sensitive personal, financial, medical, and corporate data before it leaves your browser for external AI chats (**ChatGPT**, **Google Gemini**, **Claude**, and web forms).
 
-ZeroLeak is a two-layer Chrome Extension privacy firewall that stops confidential details from leaking into external AI chats (ChatGPT, Claude, Gemini) and web forms:
+Built with **Firebase AI Logic** (`InferenceMode.PREFER_ON_DEVICE` & `ONLY_IN_CLOUD`), **Gemini Nano**, **App Check**, **Anonymous Auth**, **Cloud Firestore**, **Remote Config**, and **Firebase Hosting**.
 
-1. **Step 1 — Flag & Mask Locally (On-Device AI + Local Rules):**  
-   Scans your prompt **inside Chrome** using Firebase AI Logic (`InferenceMode.PREFER_ON_DEVICE`) + a deterministic 0ms local regex/watchlist guard. Replaces sensitive names, amounts, orgs, emails, and API keys with reversible tokens (`[PERSON_1]`, `[AMOUNT_1]`, `[ORG_1]`). Your secret map stays strictly in local browser storage.
-2. **Step 2 — Consent Gate + Cloud Mosaic Audit (Firebase AI Logic Cloud):**  
-   Informs you what was flagged and asks your explicit permission before contacting the cloud. If allowed, **only the masked placeholders** are sent to Cloud Gemini to detect indirect re-identification clues and rewrite the prompt cleanly while keeping every `[TOKEN]` intact.
-3. **Step 3 — Auto-Restore Original Words Locally:**  
-   When the external LLM responds using `[PERSON_1]`, `[AMOUNT_1]`, `[ORG_1]`, ZeroLeak automatically swaps the placeholders back to your original words right on your screen.
+- **Live Web Sandbox:** https://zeroleak-hybrid-26.web.app
+- **Source Repository:** https://github.com/nyren-10/Zeroleak
 
 ---
 
-## 📁 Project Structure (Clean Split for 2 Laptops)
+## How ZeroLeak Works (3-Step Hybrid Architecture)
 
-- `public/manifest.json` — Chrome Extension Manifest V3 definition
-- `src/shared/` — Shared TypeScript types (`types.ts`) & masking/restoration engine (`masking.ts`)
-- `src/content/` — Webpage interceptor, floating shield pill, & Step 3 auto-unmasker
-- `src/ai/` — `localRegex.ts` + `hybridEngine.ts` (Firebase AI Logic `PREFER_ON_DEVICE` & `ONLY_IN_CLOUD`)
-- `src/firebase/` — Firebase App, App Check, AI Logic, Auth, Firestore, & Remote Config setup
-- `src/sidepanel/` — Chrome Side Panel React UI (Steps 1–3, Watchlist, Stats, Firebase panel)
-- `hosting/` — Interactive web test sandbox & landing page for Firebase Hosting
+```text
+Prompt in Browser ─► [1. Local Guard + Gemini Nano (On-Device)] ─► [2. Intercept & Consent Card]
+                                                                            │
+        ┌───────────────────────────────────────────────────────────────────┘
+        ▼
+  (Optional) Check Masked Draft in Cloud ─► Sends ONLY [TOKENS] to Gemini Cloud Audit
+        │
+        ▼
+  Send Masked Draft ─► External LLM Replies with [TOKENS] ─► [3. Auto-Restore Locally in DOM]
+```
+
+1. **Step 1 — Flag & Mask Locally (`PREFER_ON_DEVICE`)**
+   - Combines a deterministic **0ms local structural & watchlist guard** (API keys, database URIs, private IPs, PAN, Aadhaar, SSN, IFSC, UPI handles, emails, phones, salaries/currencies, clinical dosages/PHI) with **on-device Gemini Nano** semantic extraction via Firebase AI Logic.
+   - Replaces sensitive values locally with reversible placeholders (`[PERSON_1]`, `[ORG_1]`, `[AMOUNT_1]`, `[SECRET_1]`, `[LOCATION_1]`).
+   - Supports two masking styles toggled live in the review card:
+     - **Context-rich (`Draft with context`):** e.g. `[AMOUNT_1 (~few thousand INR)]` so external LLMs still understand scale and domain context without seeing real figures.
+     - **Exact tokens (`Draft with exact tokens`):** strict placeholders (`[AMOUNT_1]`).
+   - Your original-to-token vault stays strictly in local browser storage (`chrome.storage.local`).
+
+2. **Step 2 — Consent Gate & Opt-In Cloud Mosaic Audit (`ONLY_IN_CLOUD`)**
+   - Pauses prompt submission across `Enter`, `Send` button clicks, and form submits so you explicitly review flagged items before sending.
+   - Never silently auto-sends unmasked text if an AI scan times out or errors.
+   - Clicking **Check masked draft in cloud** sends **only the masked draft** (never raw words) to **Gemini (`gemini-3.5-flash-lite`)** via Firebase AI Logic to catch indirect re-identification clues ("mosaic risk") and refine the prompt while preserving every placeholder token.
+
+3. **Step 3 — Local Auto-Restoration**
+   - Observes streamed assistant responses in the DOM and automatically swaps `[PERSON_1]`, `[ORG_1]`, `[AMOUNT_1]`, etc. back into the original text locally — displaying a brief confirmation toast (`Restored N secret(s) locally`).
 
 ---
 
-## 🚀 Quick Start (Run the Extension Locally)
+## Key Features
 
-### 1. Install & Build
+- **Universal AI Chat Interception:** Works automatically on `chatgpt.com`, `gemini.google.com`, `claude.ai`, and standard web text inputs/contenteditable editors.
+- **Resilient Hybrid AI Cascade:** Runs structured on-device Gemini Nano first, retries unconstrained Nano if Chrome's grammar engine stalls, and seamlessly uses Firebase AI Logic Cloud Fallback when on-device inference is unavailable.
+- **Side Panel Privacy Report (`sidepanel.html`):**
+  - Live **Activity** feed showing detection engine (`On device`, `Cloud fallback`, `Cloud check`, `Local rules`, `Browser`) and scan latency.
+  - Cumulative **Prompts protected**, **Secrets masked**, **Scans**, **Cloud checks**, and **Replies restored** counters.
+  - **Scanner** status with one-click **Download Gemini Nano** warm-up and **Clear vault** control.
+  - **Watchlist** for custom keywords/project codenames synced privately per anonymous user via Firestore.
+- **Strict Privacy Data Model:** `firestore.rules` permits only user-owned `watchlist` terms and anonymized integer counters under `users/{uid}` — raw prompts, masked drafts, and token maps are never uploaded to Firestore.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Extension Platform | Chrome Extension Manifest V3 (`sidePanel`, `offscreen`, `storage`, `activeTab`) |
+| Hybrid AI Inference | Firebase AI Logic (`firebase/ai`), Chrome Prompt API (**Gemini Nano**), `gemini-3.5-flash-lite` |
+| Firebase Services | App Check (`ReCaptchaV3Provider`), Anonymous Auth, Cloud Firestore, Remote Config, Hosting |
+| Frontend & Tooling | React 19, TypeScript, Vite 6, Tailwind CSS v4, Lucide Icons |
+
+---
+
+## Project Structure
+
+```text
+├── public/
+│   ├── manifest.json          # MV3 manifest (service worker, side panel, content script)
+│   ├── review.css             # Intercept card, floating shield pill, and restore toast styles
+│   └── icons/                 # Extension icons (16/48/128)
+├── src/
+│   ├── ai/
+│   │   ├── hybridEngine.ts    # Step 1 (PREFER_ON_DEVICE + fallback) & Step 2 (ONLY_IN_CLOUD)
+│   │   └── localRegex.ts      # 0ms structural detectors, clinical/financial rules & watchlist
+│   ├── background/index.ts    # MV3 service worker, offscreen lifecycle, audit logs & stats
+│   ├── content/index.ts       # Prompt interceptor, review UI, and DOM auto-restorer
+│   ├── firebase/
+│   │   ├── config.ts          # Firebase app, App Check, AI Logic, Auth, Firestore, Remote Config
+│   │   └── services.ts        # Auth, Remote Config fetch, Firestore watchlist & stat counters
+│   ├── offscreen/main.ts      # Offscreen host running Firebase AI Logic outside tab CSPs
+│   ├── shared/
+│   │   ├── masking.ts         # Fuzzy substring resolver, token vaulting, and Step 3 restorer
+│   │   └── types.ts           # Shared TypeScript interfaces and runtime message contracts
+│   └── sidepanel/App.tsx      # Side Panel Privacy Report UI
+├── hosting/                   # Standalone interactive web sandbox deployed to Firebase Hosting
+├── firestore.rules            # Strict user-scoped Firestore security rules
+├── remote_config.json         # Default Remote Config model and sensitivity parameters
+├── vite.config.ts             # Side panel, offscreen, and background bundler config
+├── vite.content.config.ts     # IIFE content script bundler config
+└── vite.hosting.config.ts     # Firebase Hosting web sandbox bundler config
+```
+
+---
+
+## Quick Start
+
+### 1. Prerequisites
+- **Node.js 20+** and **npm**
+- **Google Chrome** (Desktop 139+ recommended for on-device Gemini Nano; works on earlier versions via Cloud Fallback)
+
+### 2. Install & Configure Environment
 ```bash
+git clone https://github.com/nyren-10/Zeroleak.git
+cd Zeroleak
 npm install
+cp .env.example .env.local
+```
+Fill `.env.local` with your Firebase web app credentials (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`).
+
+### 3. Build & Load the Chrome Extension
+```bash
 npm run build
 ```
-This outputs the ready-to-load Chrome Extension inside `dist/`.
+1. Open `chrome://extensions` in Chrome.
+2. Enable **Developer mode** (top-right).
+3. Click **Load unpacked** and select the generated `dist/` directory.
+4. Click the **ZeroLeak** toolbar icon (or the floating `ZeroLeak activity` pill on any supported site) to open the **Privacy report** side panel.
 
-### 2. Load into Google Chrome
-1. Open `chrome://extensions`
-2. Turn **ON** **Developer mode** (top-right)
-3. Click **Load unpacked** and select the `dist/` folder inside this repo
-4. Click the **ZeroLeak** icon in your Chrome toolbar (or the floating `ZeroLeak` pill on any textbox) to open the Side Panel!
-
-### 3. Enable On-Device Gemini Nano in Chrome (Optional — Auto-Falls Back to Cloud If Off)
-- Requires **Chrome Desktop 139+**
-- Visit `chrome://flags/#prompt-api-for-gemini-nano` and `chrome://flags/#optimization-guide-on-device-model` (BypassPerfRequirement) → **Enabled** → Relaunch Chrome
-- Inside ZeroLeak's **Firebase** tab, click **Initialize / Download On-Device Gemini Nano**
+### 4. Enable On-Device Gemini Nano (Optional — Auto-Falls Back to Cloud If Off)
+1. Open `chrome://flags/#prompt-api-for-gemini-nano` and `chrome://flags/#optimization-guide-on-device-model` (`BypassPerfRequirement`) and set both to **Enabled**, then relaunch Chrome.
+2. Open the **ZeroLeak** Side Panel and under **Scanner**, click **Download Gemini Nano** if prompted.
 
 ---
 
-## 🔥 Firebase Setup
+## Firebase Setup & Deployment
 
-1. Log into Firebase CLI:
+1. Authenticate with the Firebase CLI:
    ```bash
    npx -y firebase-tools@latest login
    ```
-2. Create or select a Firebase project, register a Web App, and enable AI Logic:
+2. In **Firebase Console**:
+   - Enable **Firebase AI Logic** (`Google AI` Gemini Developer API backend).
+   - Enable **Anonymous** sign-in in **Authentication**.
+   - Deploy **Firestore** rules (`firestore.rules`) and **Remote Config** defaults (`remote_config.json`).
+   - Register your **App Check** debug token if running unpacked extensions locally.
+3. Build and deploy the web sandbox to **Firebase Hosting**:
    ```bash
-   npx -y firebase-tools@latest init ailogic
+   npm run build:hosting
+   npx -y firebase-tools@latest deploy --only hosting
    ```
-3. Copy `.env.example` to `.env.local` and paste your Firebase web config keys.
-4. In **Firebase Console**:
-   - **Authentication:** Enable *Email/Password* and *Anonymous* sign-in
-   - **Cloud Firestore:** Create a database (`users/{uid}` stores only custom watchlist keywords & anonymized counters — never raw prompts)
-   - **App Check:** Register your local debug token printed in the extension Side Panel console (`Security > App Check > Apps > Manage debug tokens`)
-   - **Remote Config (optional):** Add `zeroleak_cloud_model`, `zeroleak_fallback_model`, `zeroleak_sensitivity`, `zeroleak_enable_mosaic_audit`
-5. Rebuild (`npm run build`) and reload the extension in `chrome://extensions`.
-
-### Deploy the Live Test Sandbox (Firebase Hosting)
-```bash
-npm run build:hosting
-npx -y firebase-tools@latest deploy --only hosting
-```
 
 ---
 
-## 📄 License
+## License
+
 Licensed under the [Apache License 2.0](LICENSE).
