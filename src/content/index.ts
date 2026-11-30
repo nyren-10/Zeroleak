@@ -9,6 +9,37 @@ import type {
   MaskingStyle,
 } from '../shared/types';
 
+const ALLOWED_CHAT_HOSTS = new Set([
+  'chatgpt.com',
+  'chat.openai.com',
+  'gemini.google.com',
+  'aistudio.google.com',
+  'notebooklm.google.com',
+  'claude.ai',
+  'www.perplexity.ai',
+  'perplexity.ai',
+  'copilot.microsoft.com',
+  'chat.deepseek.com',
+  'grok.com',
+  'poe.com',
+  'chat.mistral.ai',
+  'zeroleak-hybrid-26.web.app',
+  'zeroleak-hybrid-26.firebaseapp.com',
+  'localhost',
+  '127.0.0.1',
+]);
+
+function isAllowedAiHost(): boolean {
+  const host = window.location.hostname.toLowerCase();
+  if (ALLOWED_CHAT_HOSTS.has(host)) return true;
+  if (host === 'huggingface.co' && window.location.pathname.startsWith('/chat')) {
+    return true;
+  }
+  return false;
+}
+
+const IS_ALLOWED_HOST = isAllowedAiHost();
+
 let activeEditable: HTMLElement | null = null;
 let lastSubmitButton: HTMLElement | null = null;
 let tokenMap: Record<string, string> = {};
@@ -58,9 +89,10 @@ async function loadVault(carry?: { turn: Element; map: Record<string, string> })
   vaultReady = true;
 }
 
-let loadingVault = loadVault();
+let loadingVault = IS_ALLOWED_HOST ? loadVault() : Promise.resolve();
 
 function syncConversation() {
+  if (!IS_ALLOWED_HOST) return;
   if (location.href === route) return;
   const carry = isDraftRoute(new URL(route).pathname) && !isDraftRoute(location.pathname) && firstSend?.turn?.isConnected
     ? { turn: firstSend.turn, map: tokenMap } : undefined;
@@ -81,31 +113,33 @@ function syncConversation() {
   removeInterceptCard();
   loadingVault = loadVault(carry);
 }
-window.addEventListener('pointerdown', () => { firstSend = null; }, true);
-window.addEventListener('popstate', () => { firstSend = null; syncConversation(); });
-window.addEventListener('hashchange', syncConversation);
-(window as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', syncConversation);
+if (IS_ALLOWED_HOST) {
+  window.addEventListener('pointerdown', () => { firstSend = null; }, true);
+  window.addEventListener('popstate', () => { firstSend = null; syncConversation(); });
+  window.addEventListener('hashchange', syncConversation);
+  (window as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', syncConversation);
 
-chrome.storage.local
-  .get([
-    'zeroleak_strict_local',
-    'zeroleak_custom_rules',
-    'zeroleak_masking_style',
-  ])
-  .then((res) => {
-    strictLocal = res.zeroleak_strict_local === true;
-    if (Array.isArray(res.zeroleak_custom_rules)) customRules = res.zeroleak_custom_rules;
-    if (
-      res.zeroleak_masking_style === 'exact' ||
-      res.zeroleak_masking_style === 'context-rich'
-    ) {
-      maskingStyle = res.zeroleak_masking_style;
-    }
-  })
-  .catch(() => {});
+  chrome.storage.local
+    .get([
+      'zeroleak_strict_local',
+      'zeroleak_custom_rules',
+      'zeroleak_masking_style',
+    ])
+    .then((res) => {
+      strictLocal = res.zeroleak_strict_local === true;
+      if (Array.isArray(res.zeroleak_custom_rules)) customRules = res.zeroleak_custom_rules;
+      if (
+        res.zeroleak_masking_style === 'exact' ||
+        res.zeroleak_masking_style === 'context-rich'
+      ) {
+        maskingStyle = res.zeroleak_masking_style;
+      }
+    })
+    .catch(() => {});
+}
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local') return;
+  if (!IS_ALLOWED_HOST || areaName !== 'local') return;
   if (changes.zeroleak_strict_local) {
     strictLocal = changes.zeroleak_strict_local.newValue === true;
     latestScanCache = null;
@@ -1011,23 +1045,26 @@ function findEditableFromEvent(e: Event): HTMLElement | null {
   return null;
 }
 
-window.addEventListener(
-  'keydown',
-  (e) => {
-    if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
-    if (e.isComposing) return;
-    const fromEvent = findEditableFromEvent(e);
-    const editable = findBestEditable(fromEvent);
-    if (!editable) return;
-    if (fromEvent) activeEditable = editable;
-    // Only intercept Enter if focus is actually inside an eligible prompt input
-    if (!fromEvent && !editable.contains(document.activeElement)) return;
-    tryInterceptPromptSubmission(e, editable);
-  },
-  true
-);
+if (IS_ALLOWED_HOST) {
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
+      if (e.isComposing) return;
+      const fromEvent = findEditableFromEvent(e);
+      const editable = findBestEditable(fromEvent);
+      if (!editable) return;
+      if (fromEvent) activeEditable = editable;
+      // Only intercept Enter if focus is actually inside an eligible prompt input
+      if (!fromEvent && !editable.contains(document.activeElement)) return;
+      tryInterceptPromptSubmission(e, editable);
+    },
+    true
+  );
+}
 
 function handlePointerOrClickSend(e: Event) {
+  if (!IS_ALLOWED_HOST) return;
   if (isZeroLeakUi(e.target)) return;
   if (e.type === 'click' && Date.now() < blockFollowUpClickUntil) {
     e.preventDefault();
@@ -1049,26 +1086,28 @@ function handlePointerOrClickSend(e: Event) {
   }
 }
 
-window.addEventListener('pointerdown', handlePointerOrClickSend, true);
-window.addEventListener('mousedown', handlePointerOrClickSend, true);
-window.addEventListener('click', handlePointerOrClickSend, true);
+if (IS_ALLOWED_HOST) {
+  window.addEventListener('pointerdown', handlePointerOrClickSend, true);
+  window.addEventListener('mousedown', handlePointerOrClickSend, true);
+  window.addEventListener('click', handlePointerOrClickSend, true);
 
-window.addEventListener(
-  'submit',
-  (e) => {
-    const form = e.target instanceof HTMLFormElement ? e.target : null;
-    if (!form || isZeroLeakUi(form)) return;
-    if (form.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return;
-    const innerEditable = form.querySelector<HTMLElement>(
-      'textarea, [contenteditable], [role="textbox"], input[type="text"]'
-    );
-    if (!innerEditable) return;
-    const editable = findBestEditable(innerEditable);
-    if (!editable || !form.contains(editable)) return;
-    tryInterceptPromptSubmission(e, editable);
-  },
-  true
-);
+  window.addEventListener(
+    'submit',
+    (e) => {
+      const form = e.target instanceof HTMLFormElement ? e.target : null;
+      if (!form || isZeroLeakUi(form)) return;
+      if (form.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return;
+      const innerEditable = form.querySelector<HTMLElement>(
+        'textarea, [contenteditable], [role="textbox"], input[type="text"]'
+      );
+      if (!innerEditable) return;
+      const editable = findBestEditable(innerEditable);
+      if (!editable || !form.contains(editable)) return;
+      tryInterceptPromptSubmission(e, editable);
+    },
+    true
+  );
+}
 
 let lastHybridTextSent = '';
 
@@ -1111,19 +1150,22 @@ function processEditableActivity(editable: HTMLElement | null) {
 }
 
 function handleInputActivity(e: Event) {
+  if (!IS_ALLOWED_HOST) return;
   processEditableActivity(findEditableFromEvent(e));
 }
 
-window.addEventListener('focusin', handleInputActivity, true);
-window.addEventListener('input', handleInputActivity, true);
-window.addEventListener(
-  'paste',
-  (e) => {
-    const editable = findEditableFromEvent(e);
-    window.setTimeout(() => processEditableActivity(editable), 50);
-  },
-  true
-);
+if (IS_ALLOWED_HOST) {
+  window.addEventListener('focusin', handleInputActivity, true);
+  window.addEventListener('input', handleInputActivity, true);
+  window.addEventListener(
+    'paste',
+    (e) => {
+      const editable = findEditableFromEvent(e);
+      window.setTimeout(() => processEditableActivity(editable), 50);
+    },
+    true
+  );
+}
 
 function isInsideEditableOrUi(node: Node): boolean {
   const el = node instanceof HTMLElement ? node : node.parentElement;
@@ -1327,7 +1369,7 @@ const domObserver = new MutationObserver(() => {
   scheduleRestorePass();
 });
 
-if (document.body) {
+if (IS_ALLOWED_HOST && document.body) {
   domObserver.observe(document.body, {
     childList: true,
     subtree: true,

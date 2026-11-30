@@ -1,6 +1,6 @@
 # ZeroLeak — Hybrid AI Privacy Firewall
 
-**ZeroLeak** is a Manifest V3 Chrome Extension and web sandbox that protects sensitive personal, financial, medical, and corporate data before it leaves your browser for external AI chats (**ChatGPT**, **Google Gemini**, **Claude**, and web forms).
+**ZeroLeak** is a Manifest V3 Chrome Extension and web sandbox that protects sensitive personal, financial, medical, and corporate data before it leaves your browser for external AI chats (**ChatGPT**, **Google Gemini**, **Google AI Studio**, **Claude**, **Perplexity**, **Microsoft Copilot**, **DeepSeek**, **Grok**, and more).
 
 Built with **Firebase AI Logic** (`InferenceMode.PREFER_ON_DEVICE` & `ONLY_IN_CLOUD`), **Gemini Nano**, **App Check**, **Anonymous Auth**, **Cloud Firestore**, **Remote Config**, and **Firebase Hosting**.
 
@@ -42,7 +42,7 @@ Prompt in Browser ─► [1. Local Guard + Gemini Nano (On-Device)] ─► [2. I
 
 ## Key Features
 
-- **Universal AI Chat Interception:** Works automatically on `chatgpt.com`, `gemini.google.com`, `claude.ai`, and standard web text inputs/contenteditable editors.
+- **Dedicated AI Chat Interception:** Scoped cleanly to supported AI chat platforms (`chatgpt.com`, `gemini.google.com`, `aistudio.google.com`, `notebooklm.google.com`, `claude.ai`, `perplexity.ai`, `copilot.microsoft.com`, `chat.deepseek.com`, `grok.com`, `poe.com`, `chat.mistral.ai`, `huggingface.co/chat`) and the ZeroLeak web sandbox — never interferes with regular forms or non-AI sites.
 - **Resilient Hybrid AI Cascade:** Runs structured on-device Gemini Nano first, retries unconstrained Nano if Chrome's grammar engine stalls, and seamlessly uses Firebase AI Logic Cloud Fallback when on-device inference is unavailable.
 - **Side Panel Privacy Report (`sidepanel.html`):**
   - Live **Activity** feed showing detection engine (`On device`, `Cloud fallback`, `Cloud check`, `Local rules`, `Browser`) and scan latency.
