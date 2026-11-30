@@ -101,6 +101,9 @@ export interface ActiveDraftPayload {
 }
 
 export type ExtensionMessage =
+  | { type: 'LOAD_CHAT_VAULT'; chat: string }
+  | { type: 'SAVE_CHAT_VAULT'; chat: string; tokenMap: Record<string, string> }
+  | { type: 'CAN_USE_CLOUD' }
   | { type: 'OPEN_SIDEPANEL' }
   | { type: 'OFFSCREEN_PING' }
   | { type: 'PROMPT_CAPTURED'; payload: ActiveDraftPayload }
@@ -118,6 +121,7 @@ export type ExtensionMessage =
       maskingStyle: MaskingStyle;
       existingTokenMap: Record<string, string>;
       customRules: CustomRule[];
+      strictLocal: boolean;
       priority?: 'live' | 'submit';
     }
   | {

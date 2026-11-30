@@ -21,6 +21,12 @@ const DEFAULT_STATS: ProtectionStats = {
   responsesRestored: 0,
 };
 
+const vaultPrefix = (tabId: number) => 'zl_vault:' + tabId + ':';
+chrome.tabs.onRemoved.addListener(async tabId => {
+  const keys = await chrome.storage.session.getKeys();
+  await chrome.storage.session.remove(keys.filter(key => key.startsWith(vaultPrefix(tabId))));
+});
+
 let creatingOffscreen: Promise<void> | null = null;
 
 async function waitForOffscreenReady(): Promise<void> {
@@ -112,6 +118,21 @@ async function applyStatsDelta(deltas: Partial<ProtectionStats>) {
 
 chrome.runtime.onMessage.addListener(
   (message: ExtensionMessage, sender, sendResponse) => {
+    if (message.type === 'CAN_USE_CLOUD') {
+      chrome.storage.local.get('zeroleak_strict_local')
+        .then(stored => sendResponse(stored.zeroleak_strict_local !== true))
+        .catch(() => sendResponse(false));
+      return true;
+    }
+    if (message.type === 'LOAD_CHAT_VAULT' || message.type === 'SAVE_CHAT_VAULT') {
+      if (sender.tab?.id === undefined) return false;
+      const key = vaultPrefix(sender.tab.id) + sender.origin + ':' + message.chat;
+      const result = message.type === 'LOAD_CHAT_VAULT'
+        ? chrome.storage.session.get(key).then(stored => stored[key] || {})
+        : chrome.storage.session.set({ [key]: message.tokenMap }).then(() => true);
+      result.then(sendResponse).catch(() => sendResponse(null));
+      return true;
+    }
     if (message.type === 'OPEN_SIDEPANEL') {
       const tabId = sender.tab?.id;
       const windowId = sender.tab?.windowId;
@@ -135,7 +156,7 @@ chrome.runtime.onMessage.addListener(
       (async () => {
         try {
           await ensureOffscreenDocument();
-          const stored = await chrome.storage.local.get(['zeroleak_custom_rules']);
+          const stored = await chrome.storage.local.get(['zeroleak_custom_rules', 'zeroleak_strict_local']);
           const customRules: CustomRule[] = Array.isArray(stored.zeroleak_custom_rules)
             ? stored.zeroleak_custom_rules
             : [];
@@ -151,6 +172,7 @@ chrome.runtime.onMessage.addListener(
               maskingStyle: message.maskingStyle,
               existingTokenMap: message.existingTokenMap,
               customRules,
+              strictLocal: stored.zeroleak_strict_local === true,
               priority: message.priority || 'submit',
             } satisfies ExtensionMessage,
             35_000
@@ -158,7 +180,6 @@ chrome.runtime.onMessage.addListener(
 
           if (resp?.ok && resp.result) {
             const r = resp.result;
-            await chrome.storage.local.set({ zeroleak_latest_scan: r });
             await applyStatsDelta({
               totalScans: 1,
               onDeviceScans: r.engine.mode === 'on-device' ? 1 : 0,
@@ -197,6 +218,10 @@ chrome.runtime.onMessage.addListener(
     if (message.type === 'RUN_STEP2_CLOUD_AUDIT') {
       (async () => {
         try {
+          if ((await chrome.storage.local.get('zeroleak_strict_local')).zeroleak_strict_local) {
+            sendResponse({ ok: false, error: 'Cloud checks are off in Strict Local mode.' });
+            return;
+          }
           await ensureOffscreenDocument();
           const resp = await sendWithTimeout<{
             ok: boolean;

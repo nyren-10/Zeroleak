@@ -52,9 +52,11 @@ export default function App() {
   const [stats, setStats] = useState<ProtectionStats>(DEFAULT_STATS);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [nanoState, setNanoState] = useState<string>('checking...');
+  const [downloadError, setDownloadError] = useState('');
   const [warmupPct, setWarmupPct] = useState<number | null>(null);
   const [policy, setPolicy] = useState<RemotePolicyConfig>(DEFAULT_POLICY);
   const [uid, setUid] = useState<string | null>(null);
+  const [strictLocal, setStrictLocal] = useState(false);
   const [armedCount, setArmedCount] = useState(0);
 
   const [showWatchlist, setShowWatchlist] = useState(false);
@@ -70,20 +72,26 @@ export default function App() {
       ?.get([
         'zeroleak_stats',
         'zeroleak_audit_logs',
-        'zeroleak_token_map',
+        'zeroleak_strict_local',
         'zeroleak_custom_rules',
       ])
       .then((res) => {
         if (res.zeroleak_stats) setStats({ ...DEFAULT_STATS, ...res.zeroleak_stats });
         if (Array.isArray(res.zeroleak_audit_logs)) setLogs(res.zeroleak_audit_logs);
-        if (res.zeroleak_token_map) {
-          setArmedCount(new Set(Object.values(res.zeroleak_token_map)).size);
-        }
+        setStrictLocal(res.zeroleak_strict_local === true);
         if (Array.isArray(res.zeroleak_custom_rules)) {
           setCustomRules(res.zeroleak_custom_rules);
         }
       })
       .catch(() => {});
+
+    const refreshVaultCount = async () => {
+      const vaults = await chrome.storage.session.get(null);
+      setArmedCount(Object.entries(vaults).reduce((sum, [key, map]) =>
+        sum + (key.startsWith('zl_vault:') ? new Set(Object.values(map)).size : 0), 0));
+    };
+    void refreshVaultCount();
+    chrome.storage.session.onChanged.addListener(refreshVaultCount);
 
     // Live updates whenever content/background records a new scan, mask, audit, or restore
     const storageListener = (
@@ -97,9 +105,7 @@ export default function App() {
       if (Array.isArray(changes.zeroleak_audit_logs?.newValue)) {
         setLogs(changes.zeroleak_audit_logs.newValue);
       }
-      if (changes.zeroleak_token_map?.newValue) {
-        setArmedCount(new Set(Object.values(changes.zeroleak_token_map.newValue)).size);
-      }
+      if (changes.zeroleak_strict_local) setStrictLocal(changes.zeroleak_strict_local.newValue === true);
     };
     chrome.storage?.onChanged?.addListener(storageListener);
 
@@ -114,6 +120,7 @@ export default function App() {
 
     return () => {
       chrome.storage?.onChanged?.removeListener(storageListener);
+      chrome.storage.session.onChanged.removeListener(refreshVaultCount);
       unsub();
     };
   }, []);
@@ -139,7 +146,9 @@ export default function App() {
 
   const handleEnableNano = async () => {
     setWarmupPct(0);
-    await warmUpOnDeviceModel(policy, (pct) => setWarmupPct(pct));
+    setDownloadError('');
+    const result = await warmUpOnDeviceModel(setWarmupPct);
+    if (!result.ready) setDownloadError(result.message);
     setWarmupPct(null);
     checkChromeOnDeviceAvailability().then(setNanoState);
   };
@@ -207,14 +216,22 @@ export default function App() {
           <div><dt>Cloud checks</dt><dd>{stats.cloudAudits.toLocaleString()}</dd></div>
           <div><dt>Replies restored</dt><dd>{stats.responsesRestored.toLocaleString()}</dd></div>
         </dl>
-        <p>{nanoState === 'checking...' ? 'Checking on-device availability…' : nanoState === 'available' ? 'Gemini Nano is available on this device.' : `Cloud fallback model: ${policy.fallbackModelName}`}</p>
+        <label className="local-setting">
+          <input type="checkbox" checked={strictLocal} onChange={e => {
+            void chrome.storage.local.set({ zeroleak_strict_local: e.target.checked });
+          }} /> Strict Local
+        </label>
+        <p>{nanoState === 'checking...' ? 'Checking on-device availability…' : nanoState === 'available' ? 'Gemini Nano is available on this device.' : strictLocal ? 'Nano is unavailable. Scans use local rules and your watchlist.' : `Cloud fallback model: ${policy.fallbackModelName}`}</p>
         <div className="scan-key">
           <span>{stats.onDeviceScans} on device</span><span>{stats.cloudFallbackScans} cloud fallback</span><span>{stats.localGuardScans} rule-based</span>
         </div>
         {nanoState === 'downloadable' && <p><button onClick={handleEnableNano} disabled={warmupPct !== null}>{warmupPct === null ? 'Download Gemini Nano' : `Downloading… ${warmupPct}%`}</button></p>}
+        {downloadError && <p role="status">{downloadError}</p>}
         <p className="vault">{armedCount} saved {armedCount === 1 ? 'replacement' : 'replacements'}
           {armedCount > 0 && <button onClick={async () => {
-            await chrome.storage?.local?.set({ zeroleak_token_map: {} });
+            const keys = await chrome.storage.session.getKeys();
+            await chrome.storage.session.remove(keys.filter(key => key.startsWith('zl_vault:')));
+            await chrome.storage.local.set({ zeroleak_vault_cleared: crypto.randomUUID() });
             setArmedCount(0);
           }}>Clear vault</button>}
         </p>

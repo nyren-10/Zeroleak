@@ -25,10 +25,11 @@ chrome.runtime.onMessage.addListener(
         message.text,
         message.customRules,
         cachedPolicy,
-        false,
+        message.strictLocal || !navigator.onLine,
         message.existingTokenMap,
         message.maskingStyle,
-        message.priority || 'submit'
+        message.priority || 'submit',
+        async () => navigator.onLine && await chrome.runtime.sendMessage({ type: 'CAN_USE_CLOUD' }) === true
       )
         .then((result) => sendResponse({ ok: true, result }))
         .catch((err) =>

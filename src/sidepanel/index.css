@@ -88,3 +88,6 @@ h2 svg { color: #547263; flex-shrink: 0; }
 @media (max-width: 290px) {
   .paper-mark { right: 16px; transform: rotate(11deg) scale(.76); transform-origin: top right; }
 }
+
+.local-setting { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 600; }
+.local-setting input { width: auto; accent-color: var(--green); }

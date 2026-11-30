@@ -18,17 +18,82 @@ let latestScanCache: LocalScanResult | null = null;
 let scanDebounce: number | undefined;
 let restoreDebounce: number | undefined;
 let isRestoringDom = false;
-let bypassNextSend = false;
+let approvedSend: { editable: HTMLElement; text: string } | null = null;
+let strictLocal = false;
+let chatGeneration = 0;
+let route = location.href;
+let draftId = crypto.randomUUID();
+let vaultKey = '';
+let vaultReady = false;
+function isDraftRoute(pathname: string) {
+  return /^\/(?:new|app|chat\/new)?\/?$/.test(pathname);
+}
+
+function conversationKey() {
+  return isDraftRoute(location.pathname) ? draftId : location.href;
+}
+
+// Some sites assign the chat ID after the first send. Carry its vault only if the
+// same submitted user turn remains mounted across that route change.
+let firstSend: { text: string; turn: Element | null } | null = null;
+const userTurnSelector = '[data-message-author-role="user"], [data-testid="user-message"], user-query';
+function identifySubmittedTurn() {
+  if (!firstSend || firstSend.turn) return;
+  const turns = document.querySelectorAll(userTurnSelector);
+  if (turns.length === 1 && turns[0].textContent?.includes(firstSend.text)) firstSend.turn = turns[0];
+}
+
+async function loadVault(carry?: { turn: Element; map: Record<string, string> }) {
+  const generation = chatGeneration;
+  const chat = conversationKey();
+  const stored = await chrome.runtime.sendMessage({ type: 'LOAD_CHAT_VAULT', chat } satisfies ExtensionMessage).catch(() => null);
+  if (generation !== chatGeneration) return;
+  tokenMap = stored || {};
+  vaultKey = chat;
+  if (carry?.turn.isConnected && carry.turn.matches(userTurnSelector) && Object.keys(tokenMap).length === 0) {
+    tokenMap = carry.map;
+    void chrome.runtime.sendMessage({ type: 'SAVE_CHAT_VAULT', chat, tokenMap } satisfies ExtensionMessage).catch(() => {});
+  }
+  scheduleRestorePass();
+  vaultReady = true;
+}
+
+let loadingVault = loadVault();
+
+function syncConversation() {
+  if (location.href === route) return;
+  const carry = isDraftRoute(new URL(route).pathname) && !isDraftRoute(location.pathname) && firstSend?.turn?.isConnected
+    ? { turn: firstSend.turn, map: tokenMap } : undefined;
+  firstSend = null;
+  route = location.href;
+  chatGeneration++;
+  draftId = crypto.randomUUID();
+  tokenMap = {};
+  vaultKey = '';
+  vaultReady = false;
+  latestScanCache = null;
+  activeEditable = null;
+  lastSubmitButton = null;
+  approvedSend = null;
+  lastHybridTextSent = '';
+  blockFollowUpClickUntil = 0;
+  window.clearTimeout(scanDebounce);
+  removeInterceptCard();
+  loadingVault = loadVault(carry);
+}
+window.addEventListener('pointerdown', () => { firstSend = null; }, true);
+window.addEventListener('popstate', () => { firstSend = null; syncConversation(); });
+window.addEventListener('hashchange', syncConversation);
+(window as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', syncConversation);
 
 chrome.storage.local
   .get([
-    'zeroleak_token_map',
+    'zeroleak_strict_local',
     'zeroleak_custom_rules',
     'zeroleak_masking_style',
-    'zeroleak_latest_scan',
   ])
   .then((res) => {
-    if (res.zeroleak_token_map) tokenMap = res.zeroleak_token_map;
+    strictLocal = res.zeroleak_strict_local === true;
     if (Array.isArray(res.zeroleak_custom_rules)) customRules = res.zeroleak_custom_rules;
     if (
       res.zeroleak_masking_style === 'exact' ||
@@ -36,15 +101,21 @@ chrome.storage.local
     ) {
       maskingStyle = res.zeroleak_masking_style;
     }
-    if (res.zeroleak_latest_scan) latestScanCache = res.zeroleak_latest_scan;
   })
   .catch(() => {});
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  if (changes.zeroleak_token_map?.newValue) {
-    tokenMap = changes.zeroleak_token_map.newValue;
-    scheduleRestorePass();
+  if (changes.zeroleak_strict_local) {
+    strictLocal = changes.zeroleak_strict_local.newValue === true;
+    latestScanCache = null;
+    lastHybridTextSent = '';
+    removeInterceptCard();
+  }
+  if (changes.zeroleak_vault_cleared) {
+    tokenMap = {};
+    latestScanCache = null;
+    removeInterceptCard();
   }
   if (Array.isArray(changes.zeroleak_custom_rules?.newValue)) {
     customRules = changes.zeroleak_custom_rules.newValue;
@@ -55,9 +126,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   ) {
     maskingStyle = changes.zeroleak_masking_style.newValue;
   }
-  if (changes.zeroleak_latest_scan?.newValue) {
-    latestScanCache = changes.zeroleak_latest_scan.newValue;
-  }
+
 });
 
 function isZeroLeakUi(el: EventTarget | null): boolean {
@@ -226,14 +295,20 @@ function isButtonEnabled(btn: HTMLElement): boolean {
 }
 
 function triggerProgrammaticSubmit(editable: HTMLElement | null) {
+  if (!editable) return;
+  const generation = chatGeneration;
+  const text = readInputText(editable);
   blockFollowUpClickUntil = 0;
   // Give React/ProseMirror/Angular/Quill 140ms to flush the masked input state before clicking Send
   window.setTimeout(() => {
-    bypassNextSend = true;
+    syncConversation();
+    if (generation !== chatGeneration || !editable.isConnected || readInputText(editable) !== text) return;
+    approvedSend = { editable, text };
     try {
       const btn = findSendButtonNear(editable);
       if (btn && isButtonEnabled(btn)) {
         btn.click();
+        identifySubmittedTurn();
         return;
       }
 
@@ -255,9 +330,7 @@ function triggerProgrammaticSubmit(editable: HTMLElement | null) {
         );
       }
     } finally {
-      window.setTimeout(() => {
-        bypassNextSend = false;
-      }, 220);
+      approvedSend = null;
     }
   }, 140);
 }
@@ -385,7 +458,12 @@ function showInterceptCard(
     : 'Send masked draft';
   maskSendBtn.className = 'zl-send';
 
+  const sameDraft = () => {
+    syncConversation();
+    return card.isConnected && editable.isConnected && readInputText(editable).trim() === originalText.trim();
+  };
   const completeMaskAndSend = () => {
+    if (!sameDraft()) { card.remove(); return; }
     const finalText = activePromptToSend();
     const target = findBestEditable(editable) || editable;
     tokenMap = { ...tokenMap, ...built.tokenMap };
@@ -393,10 +471,11 @@ function showInterceptCard(
     removeInterceptCard();
     writeInputText(target, finalText);
     createOrUpdatePill(0, true);
+    if (isDraftRoute(location.pathname)) firstSend = { text: finalText, turn: null };
     triggerProgrammaticSubmit(target);
 
     try {
-      chrome.storage.local.set({ zeroleak_token_map: tokenMap });
+      if (vaultKey) chrome.runtime.sendMessage({ type: 'SAVE_CHAT_VAULT', chat: vaultKey, tokenMap } satisfies ExtensionMessage).catch(() => {});
       chrome.runtime
         .sendMessage({
           type: 'STATS_DELTA',
@@ -522,6 +601,7 @@ function showInterceptCard(
   allowBtn.textContent = 'Send original';
   allowBtn.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    if (!sameDraft()) { card.remove(); return; }
     const target = findBestEditable(editable) || editable;
     removeInterceptCard();
     triggerProgrammaticSubmit(target);
@@ -544,7 +624,7 @@ function showInterceptCard(
     }
   });
 
-  secondaryRow.appendChild(cloudBtn);
+  if (!strictLocal) secondaryRow.appendChild(cloudBtn);
   secondaryRow.appendChild(allowBtn);
   actions.appendChild(maskSendBtn);
   actions.appendChild(secondaryRow);
@@ -647,10 +727,11 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
     explicitlyClean: boolean,
     errMsg?: string
   ) => {
+    syncConversation();
     if (settled || cancelled) return;
     settled = true;
     window.clearTimeout(timer);
-    if (!document.contains(card)) return;
+    if (!document.contains(card) || readInputText(editable).trim() !== text) return;
 
     if (res && res.leaks.length > 0) {
       showInterceptCard(
@@ -702,6 +783,7 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
           finish(null, false, resp?.error || 'Could not complete AI check.');
           return;
         }
+        if (!card.isConnected || readInputText(editable).trim() !== text) return;
         latestScanCache = resp.result;
         finish(resp.result, resp.result.leaks.length === 0);
       }
@@ -762,9 +844,23 @@ function showRestoreToast(count: number) {
 }
 
 function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): boolean {
-  if (bypassNextSend || !editable) return false;
+  syncConversation();
+  if (!editable) return false;
+  if (approvedSend?.editable === editable && approvedSend.text === readInputText(editable)) return false;
   const text = readInputText(editable).trim();
   if (!text) return false;
+  if (!vaultReady) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const generation = chatGeneration;
+    void loadingVault.then(() => {
+      if (generation === chatGeneration && editable.isConnected && readInputText(editable).trim() === text &&
+          !document.getElementById('zeroleak-intercept-card')) {
+        if (!tryInterceptPromptSubmission(new Event('submit'), editable)) triggerProgrammaticSubmit(editable);
+      }
+    });
+    return true;
+  }
 
   const isCacheForThisText =
     latestScanCache !== null && latestScanCache.originalPrompt.trim() === text;
@@ -918,7 +1014,7 @@ function findEditableFromEvent(e: Event): HTMLElement | null {
 window.addEventListener(
   'keydown',
   (e) => {
-    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
     if (e.isComposing) return;
     const fromEvent = findEditableFromEvent(e);
     const editable = findBestEditable(fromEvent);
@@ -977,6 +1073,7 @@ window.addEventListener(
 let lastHybridTextSent = '';
 
 function processEditableActivity(editable: HTMLElement | null) {
+  syncConversation();
   if (!editable) return;
   activeEditable = editable;
   const text = readInputText(activeEditable);
@@ -989,6 +1086,8 @@ function processEditableActivity(editable: HTMLElement | null) {
     const latestText = readInputText(activeEditable).trim();
     if (!latestText || latestText.length < 16 || latestText === lastHybridTextSent) return;
     lastHybridTextSent = latestText;
+    const generation = chatGeneration;
+    const localMode = strictLocal;
 
     try {
       chrome.runtime
@@ -1000,6 +1099,10 @@ function processEditableActivity(editable: HTMLElement | null) {
           existingTokenMap: tokenMap,
           priority: 'live',
         } satisfies ExtensionMessage)
+        .then(resp => {
+          if (generation === chatGeneration && localMode === strictLocal && resp?.ok &&
+              readInputText(activeEditable).trim() === latestText) latestScanCache = resp.result;
+        })
         .catch(() => {});
     } catch {
       // Ignore stale extension context
@@ -1128,6 +1231,7 @@ function restoreSplitTextNodesInElement(
 }
 
 function runRestorePass() {
+  syncConversation();
   if (isRestoringDom) return;
   if (Object.keys(tokenMap).length === 0 || !document.body) return;
 
@@ -1217,6 +1321,8 @@ function scheduleRestorePass() {
 }
 
 const domObserver = new MutationObserver(() => {
+  syncConversation();
+  identifySubmittedTurn();
   if (isRestoringDom || Object.keys(tokenMap).length === 0) return;
   scheduleRestorePass();
 });

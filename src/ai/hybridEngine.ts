@@ -113,7 +113,7 @@ export async function checkChromeOnDeviceAvailability(): Promise<
       globalThis as unknown as { LanguageModel?: { availability?: (options: LanguageModelCreateOptions) => Promise<string> } }
     ).LanguageModel;
     if (lm && typeof lm.availability === 'function') {
-      const status = await lm.availability(textModelOptions);
+      const status = await withTimeout(lm.availability(textModelOptions), 4000, 'Model availability');
       if (
         status === 'available' ||
         status === 'downloadable' ||
@@ -130,22 +130,20 @@ export async function checkChromeOnDeviceAvailability(): Promise<
 }
 
 export async function warmUpOnDeviceModel(
-  policy: RemotePolicyConfig = DEFAULT_POLICY,
   onProgress?: (pct: number) => void
 ): Promise<{ ready: boolean; message: string }> {
-  const ai = getFirebaseAI();
-  if (!ai) {
-    return { ready: false, message: 'Configure Firebase first to initialize hybrid model.' };
-  }
   try {
-    const model = getGenerativeModel(ai, {
-      mode: InferenceMode.PREFER_ON_DEVICE,
-      inCloudParams: { model: policy.fallbackModelName },
-      onDeviceParams: { createOptions: textModelOptions },
+    const lm = (globalThis as typeof globalThis & {
+      LanguageModel?: { create(options: LanguageModelCreateOptions): Promise<{ destroy(): void }> };
+    }).LanguageModel;
+    if (!lm) throw new Error('Chrome does not provide Gemini Nano on this device.');
+    const session = await lm.create({
+      ...textModelOptions,
+      monitor: monitor => monitor.addEventListener('downloadprogress', event => {
+        onProgress?.(Math.round(event.loaded * 100));
+      }),
     });
-    await model.initializeDeviceModel((progress) => {
-      if (onProgress) onProgress(Math.round(progress * 100));
-    });
+    session.destroy();
     return { ready: true, message: 'On-device Gemini Nano is ready!' };
   } catch (err) {
     return {
@@ -190,9 +188,10 @@ export async function scanPromptLocally(
   forceOfflineOnly = false,
   existingTokenMap: Record<string, string> = {},
   maskingStyle: MaskingStyle = 'context-rich',
-  priority: 'live' | 'submit' = 'submit'
+  priority: 'live' | 'submit' = 'submit',
+  allowCloud: () => Promise<boolean> = async () => true
 ): Promise<LocalScanResult> {
-  const key = `${priority}::${promptText}::${maskingStyle}::${forceOfflineOnly}`;
+  const key = JSON.stringify([priority, promptText, maskingStyle, forceOfflineOnly, existingTokenMap, customRules, policy]);
   if (inFlightScanPromise && inFlightScanKey === key) {
     return inFlightScanPromise;
   }
@@ -379,6 +378,7 @@ ${promptText}
             }
           }
           if (forceOfflineOnly) throw new Error('On-device model is unavailable');
+          if (!await allowCloud()) throw new Error('Cloud scanning is disabled');
           return runModel(InferenceMode.ONLY_IN_CLOUD, false, 15_000);
         };
         const inference = infer();
@@ -430,7 +430,7 @@ ${promptText}
       } catch (err) {
         engineMode = 'local-regex-only';
         modelLabel = 'Offline Regex & Watchlist Guard';
-        note =
+        note = forceOfflineOnly ? 'Using local rules and watchlist because on-device AI is unavailable.' :
           err instanceof Error
             ? `AI unavailable (${err.message})`
             : 'On-device & cloud AI unavailable; running local regex guard.';
