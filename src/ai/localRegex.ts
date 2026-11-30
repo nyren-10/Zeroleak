@@ -77,14 +77,14 @@ const LOCAL_PATTERNS: RegexPatternDef[] = [
     buildHint: () => 'work/personal email',
   },
   {
-    regex: /\b[A-Za-z0-9._-]+@(?:okaxis|okicici|okhdfcbank|oksbi|ybl|ibl|axl|paytm|apl|upi)\b/gi,
+    regex: /\b[A-Za-z0-9._-]+@(?:ok[a-z]+|icici|hdfc|sbi|axis|kotak|ybl|ibl|axl|paytm|apl|upi|pingpay|fampay|freecharge)\b/gi,
     category: 'SECRET',
     reason: 'UPI payment handle detected locally',
     confidence: 'high',
     buildHint: () => 'payment handle',
   },
   {
-    regex: /(?:(?:Rs\.?|INR|USD|EUR|GBP|AUD|CAD|SGD|AED)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:crore|cr|lakhs?|lpa|[kmb]))?|[₹$€£¥]\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:crore|cr|lakhs?|lpa|[kmb]))?|\b\d[\d,]*(?:\.\d+)?\s*(?:LPA|Crore|Cr|Lakhs?)\b)/gi,
+    regex: /(?:(?:Rs\.?|INR|USD|EUR|GBP|AUD|CAD|SGD|AED)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:crore|cr|lakhs?|lpa|[kmb]))?|[₹$€£¥]\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:crore|cr|lakhs?|lpa|[kmb]))?|\b\d[\d,]*(?:\.\d+)?\s*(?:LPA|Crore|Cr|Lakhs?|rupaye|rupees|bucks)\b)/gi,
     category: 'AMOUNT',
     reason: 'Financial / currency amount detected locally',
     confidence: 'high',
@@ -124,6 +124,9 @@ const NON_PII_CAPITALIZED = new Set([
   'OK', 'Q1', 'Q2', 'Q3', 'Q4', 'Node', 'React', 'Stripe', 'Chrome', 'Firebase',
   'ChatGPT', 'Gemini', 'Claude', 'Subject', 'Follow', 'Weekly', 'Monthly', 'Annual',
   'Patient', 'Doctor', 'Hospital', 'Clinic', 'Note', 'Summary', 'Confidential',
+  'Hinglish', 'Hindi', 'Tamil', 'Telugu', 'Marathi', 'Bengali', 'Kannada', 'Gujarati', 'Punjabi',
+  'Spanish', 'French', 'German', 'Japanese', 'Mandarin', 'Python', 'Java', 'TypeScript', 'JavaScript',
+  'Excel', 'Prod', 'Staging', 'Expect', 'Format', 'Formats',
 ]);
 
 const ORG_SUFFIX_RE =
@@ -150,8 +153,11 @@ const ENV_SECRET_RE =
 const LABELED_SECRET_RE =
   /\b(?:api[\s_-]?key|secret[\s_-]?key|access[\s_-]?key|private[\s_-]?key|auth[\s_-]?token|bearer[\s_-]?token|refresh[\s_-]?token|client[\s_-]?secret|webhook[\s_-]?secret|license[\s_-]?key|seed[\s_-]?phrase|recovery[\s_-]?phrase|secret|token|password|passcode|passwd|pwd|pin|otp|cvv|credential)\b[ \t]*(?:is|of|:|=|-|–)[ \t]*([A-Za-z0-9_./+=~!*@#$%^&()-]{5,})/gi;
 
+const LABELED_UPI_RE =
+  /\b(?:upi|vpa)(?:[ \t]+id)?\b[ \t]*(?:is|:|=|-|–)?[ \t]*([A-Za-z0-9._-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)\b/gi;
+
 const LABELED_ID_RE =
-  /\b(?:ssn|aadhaar|aadhar|pan|passport|driver'?s?[ \t]+license|patient[ \t]+id|mrn|uhid|emp(?:loyee)?[ \t]+id|student[ \t]+id|account(?:[ \t]+no\.?|[ \t]+number)?|ifsc|iban|swift|routing(?:[ \t]+no\.?|[ \t]+number)?|gstin|tin|ein)\b[ \t]*(?:is|no\.?|number|#|:|=|-|–)?[ \t]*([A-Z0-9][A-Z0-9-]{3,})\b/gi;
+  /\b(?:ssn|aadhaar|aadhar|pan|passport|driver'?s?[ \t]+license|patient[ \t]+id|mrn|uhid|emp(?:loyee)?[ \t]+id|student[ \t]+id|account(?:[ \t]+no\.?|[ \t]+number)?|ifsc|iban|swift|routing(?:[ \t]+no\.?|[ \t]+number)?|gstin|tin|ein)\b[ \t]*(?:is|no\.?|number|#|:|=|-|–)?[ \t]*(\d{4}(?:[ \t-]\d{4}){1,3}|[A-Z0-9][A-Z0-9-]{3,})\b/gi;
 
 const LABELED_DOB_RE =
   /\b(?:dob|date[ \t]+of[ \t]+birth|born[ \t]+on)\b[ \t]*(?:is|:|=|-|–)?[ \t]*(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}|[A-Z][a-z]+[ \t]+\d{1,2},?[ \t]+\d{4}|\d{1,2}[ \t]+[A-Z][a-z]+[ \t]+\d{4})\b/gi;
@@ -227,6 +233,9 @@ export function runLocalRegexAndWatchlist(
   }
   for (const m of text.matchAll(LABELED_SECRET_RE)) {
     pushMatch(m[1], 'SECRET', 'API key, token, or credential label detected locally', 'API credential token', 'high', { claimNonPhone: true });
+  }
+  for (const m of text.matchAll(LABELED_UPI_RE)) {
+    pushMatch(m[1], 'SECRET', 'UPI / VPA payment handle detected locally', 'payment handle', 'high', { claimNonPhone: true });
   }
   for (const m of text.matchAll(LABELED_ID_RE)) {
     pushMatch(m[1], 'SECRET', 'Government, bank, patient, or account ID detected locally', 'sensitive ID', 'high', { claimNonPhone: true });

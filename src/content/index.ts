@@ -593,7 +593,11 @@ function showInterceptCard(
             renderMaskState();
           }
           maskSendBtn.textContent = cloudApplied ? 'Send revised draft' : 'Send masked draft';
-          renderHeader(currentEngineLabel);
+          renderHeader(
+            aiRes.engine.mode === 'local-regex-only' && aiRes.engine.note
+              ? `${currentEngineLabel} · ${aiRes.engine.note}`
+              : currentEngineLabel
+          );
         }
       );
     } catch {
@@ -676,8 +680,8 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
   };
 
   const timer = window.setTimeout(
-    () => finish(null, false, 'On-device AI scan timed out after 30s.'),
-    30_000
+    () => finish(null, false, 'AI scan timed out after 36s.'),
+    36_000
   );
   try {
     chrome.runtime.sendMessage(

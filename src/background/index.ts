@@ -153,7 +153,7 @@ chrome.runtime.onMessage.addListener(
               customRules,
               priority: message.priority || 'submit',
             } satisfies ExtensionMessage,
-            29_000
+            35_000
           );
 
           if (resp?.ok && resp.result) {
@@ -165,6 +165,10 @@ chrome.runtime.onMessage.addListener(
               cloudFallbackScans: r.engine.mode === 'cloud-fallback' ? 1 : 0,
               localGuardScans: r.engine.mode === 'local-regex-only' ? 1 : 0,
             });
+            const baseDetail =
+              r.leaks.length > 0
+                ? `Flagged ${r.leaks.length} sensitive item(s) locally before send`
+                : 'Scanned draft — no sensitive leaks detected';
             await appendAuditLog({
               host: message.host,
               step: 'step1-scan',
@@ -174,9 +178,9 @@ chrome.runtime.onMessage.addListener(
               latencyMs: r.engine.latencyMs,
               tokensPreview: r.leaks.map((l) => l.placeholder),
               details:
-                r.leaks.length > 0
-                  ? `Flagged ${r.leaks.length} sensitive item(s) locally before send`
-                  : 'Scanned draft — no sensitive leaks detected',
+                r.engine.mode === 'local-regex-only' && r.engine.note
+                  ? `${baseDetail} • ${r.engine.note}`
+                  : baseDetail,
             });
           }
           sendResponse(resp);
