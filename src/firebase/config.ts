@@ -1,6 +1,6 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAI, GoogleAIBackend, type AI } from 'firebase/ai';
-import { initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
+import { initializeAppCheck, CustomProvider, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 import { getRemoteConfig, type RemoteConfig } from 'firebase/remote-config';
@@ -42,7 +42,15 @@ export function getFirebaseApp(): FirebaseApp | null {
       '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI';
     if (!appCheckInstance) {
       appCheckInstance = initializeAppCheck(appInstance, {
-        provider: new ReCaptchaV3Provider(siteKey),
+        // Firebase handles the debug-token exchange. Its reCAPTCHA provider
+        // still injects a remote script during initialization, even in debug mode.
+        provider: globalThis.location?.protocol === 'chrome-extension:'
+          ? new CustomProvider({
+              getToken: async () => {
+                throw new Error('Extension App Check requires a registered debug token.');
+              },
+            })
+          : new ReCaptchaV3Provider(siteKey),
         isTokenAutoRefreshEnabled: true,
       });
     }

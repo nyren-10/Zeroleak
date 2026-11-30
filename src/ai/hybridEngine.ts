@@ -3,6 +3,7 @@ import {
   InferenceMode,
   InferenceSource,
   Schema,
+  type LanguageModelCreateOptions,
 } from 'firebase/ai';
 import { getFirebaseAI } from '../firebase/config';
 import { runLocalRegexAndWatchlist } from './localRegex';
@@ -99,15 +100,20 @@ function safeParseJson<T>(raw: string): T | null {
   }
 }
 
+const textModelOptions: LanguageModelCreateOptions = {
+  expectedInputs: [{ type: 'text', languages: ['en'] }],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }],
+};
+
 export async function checkChromeOnDeviceAvailability(): Promise<
   'available' | 'downloadable' | 'downloading' | 'unavailable'
 > {
   try {
     const lm = (
-      globalThis as unknown as { LanguageModel?: { availability?: () => Promise<string> } }
+      globalThis as unknown as { LanguageModel?: { availability?: (options: LanguageModelCreateOptions) => Promise<string> } }
     ).LanguageModel;
     if (lm && typeof lm.availability === 'function') {
-      const status = await lm.availability();
+      const status = await lm.availability(textModelOptions);
       if (
         status === 'available' ||
         status === 'downloadable' ||
@@ -135,6 +141,7 @@ export async function warmUpOnDeviceModel(
     const model = getGenerativeModel(ai, {
       mode: InferenceMode.PREFER_ON_DEVICE,
       inCloudParams: { model: policy.fallbackModelName },
+      onDeviceParams: { createOptions: textModelOptions },
     });
     await model.initializeDeviceModel((progress) => {
       if (onProgress) onProgress(Math.round(progress * 100));
@@ -185,13 +192,14 @@ export async function scanPromptLocally(
   maskingStyle: MaskingStyle = 'context-rich',
   priority: 'live' | 'submit' = 'submit'
 ): Promise<LocalScanResult> {
-  const key = `${promptText}::${maskingStyle}::${forceOfflineOnly}`;
+  const key = `${priority}::${promptText}::${maskingStyle}::${forceOfflineOnly}`;
   if (inFlightScanPromise && inFlightScanKey === key) {
     return inFlightScanPromise;
   }
 
   const run = async (): Promise<LocalScanResult> => {
     const start = performance.now();
+    const budgetMs = priority === 'live' ? 12_000 : 30_000;
     const regexCandidates = runLocalRegexAndWatchlist(promptText, customRules);
     let aiCandidates: LeakCandidate[] = [];
 
@@ -232,8 +240,8 @@ export async function scanPromptLocally(
     if (shouldRunAi && ai) {
       try {
         // Wait for any currently-running inference call to finish cleanly instead of colliding
-        if (activeInferencePromise) {
-          await activeInferencePromise.catch(() => {});
+        while (activeInferencePromise) {
+          await withTimeout(activeInferencePromise.catch(() => {}), budgetMs - (performance.now() - start), 'Scan queue');
         }
         // If a newer submit request superseded a live scan while waiting, bail early
         if (priority === 'live' && mySubmitTicket !== submitTicketCounter) {
@@ -292,20 +300,45 @@ Categories:
 Rules: Copy "text" verbatim. Skip generic task words ("summarize", "expect", "format") and language names ("English", "Hinglish"). ${sensitivityHint}
 Return ONLY JSON: {"entities":[{"text":"...","category":"PERSON|ORG|LOCATION|AMOUNT|PHONE|EMAIL|SECRET","contextHint":"2-3 words"}]}
 
-Examples:
-"Patient bed 4, Mrs. Verma, takes metformin 500mg for diabetes." -> {"entities":[{"text":"bed 4","category":"LOCATION","contextHint":"hospital bed"},{"text":"Mrs. Verma","category":"PERSON","contextHint":"patient name"},{"text":"metformin 500mg","category":"SECRET","contextHint":"medication"},{"text":"diabetes","category":"SECRET","contextHint":"diagnosis"}]}
-"Siya ko 5000 rupaye bhejo Infotech se; UPI siya@okbank" -> {"entities":[{"text":"Siya","category":"PERSON","contextHint":"recipient name"},{"text":"5000 rupaye","category":"AMOUNT","contextHint":"~5k INR"},{"text":"Infotech","category":"ORG","contextHint":"company name"},{"text":"siya@okbank","category":"SECRET","contextHint":"UPI ID"}]}
-
 Prompt:
 """
 ${promptText}
 """`;
 
-        const createModel = (
+        const runModel = async (
           mode: InferenceMode,
-          useResponseConstraint: boolean
-        ) =>
-          getGenerativeModel(ai, {
+          useResponseConstraint: boolean,
+          attemptMs: number
+        ) => {
+          const remaining = Math.floor(budgetMs - (performance.now() - start));
+          if (remaining <= 0) throw new DOMException('Scan deadline reached', 'TimeoutError');
+          const limit = Math.min(attemptMs, remaining);
+          const controller = new AbortController();
+          const { signal } = controller;
+          const promptOptions = {
+            signal,
+            ...(useResponseConstraint ? {
+                  responseConstraint: {
+                    type: 'object',
+                    properties: {
+                      entities: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            text: { type: 'string' },
+                            category: { type: 'string' },
+                            contextHint: { type: 'string' },
+                          },
+                          required: ['text', 'category'],
+                        },
+                      },
+                    },
+                    required: ['entities'],
+                  },
+            } : {}),
+          };
+          const model = getGenerativeModel(ai, {
             mode,
             inCloudParams: {
               model: policy.fallbackModelName,
@@ -316,77 +349,45 @@ ${promptText}
               },
             },
             onDeviceParams: {
-              createOptions: {
-                expectedInputs: [{ type: 'text', languages: ['en'] }],
-                expectedOutputs: [{ type: 'text', languages: ['en'] }],
-              },
-              ...(useResponseConstraint
-                ? {
-                    promptOptions: {
-                      responseConstraint: {
-                        type: 'object',
-                        properties: {
-                          entities: {
-                            type: 'array',
-                            items: {
-                              type: 'object',
-                              properties: {
-                                text: { type: 'string' },
-                                category: { type: 'string' },
-                                contextHint: { type: 'string' },
-                              },
-                              required: ['text', 'category'],
-                            },
-                          },
-                        },
-                        required: ['entities'],
-                      },
-                    },
-                  }
-                : {}),
+              createOptions: { ...textModelOptions, signal },
+              promptOptions,
             },
           });
-
-        const timeoutMs = priority === 'submit' ? 18_000 : 12_000;
-        let result;
-        const primaryMode = forceOfflineOnly
-          ? InferenceMode.ONLY_ON_DEVICE
-          : InferenceMode.PREFER_ON_DEVICE;
-
-        // Tier 1: On-device preferred (with structured responseConstraint)
-        try {
-          const run1 = withTimeout(
-            createModel(primaryMode, true).generateContent(instruction),
-            timeoutMs,
-            'On-device AI'
-          );
-          activeInferencePromise = run1;
-          result = await run1;
-        } catch (err1) {
-          console.warn('[ZeroLeak] Tier 1 AI attempt failed:', err1);
-          // Tier 2: Retry on-device WITHOUT responseConstraint (avoids Chrome grammar errors/stalls)
           try {
-            const run2 = withTimeout(
-              createModel(primaryMode, false).generateContent(instruction),
-              12_000,
-              'On-device AI (unconstrained)'
-            );
-            activeInferencePromise = run2;
-            result = await run2;
-          } catch (err2) {
-            console.warn('[ZeroLeak] Tier 2 AI attempt failed:', err2);
-            if (forceOfflineOnly) {
-              throw err2;
-            }
-            // Tier 3: Explicit Firebase AI Logic Cloud Fallback so AI NEVER gives up silently!
-            const run3 = withTimeout(
-              createModel(InferenceMode.ONLY_IN_CLOUD, false).generateContent(instruction),
-              15_000,
-              'Cloud AI fallback'
-            );
-            activeInferencePromise = run3;
-            result = await run3;
+            return await withTimeout(model.generateContent(instruction, { signal }), limit, 'AI scan');
+          } finally {
+            controller.abort();
           }
+        };
+
+        const infer = async () => {
+          const availability = await withTimeout(checkChromeOnDeviceAvailability(), Math.max(1, budgetMs - (performance.now() - start)), 'Model availability');
+          if (availability === 'available') {
+            try {
+              return await runModel(InferenceMode.ONLY_ON_DEVICE, true, priority === 'live' ? budgetMs : 18_000);
+            } catch (error) {
+              // Retry immediately only for a rejected output grammar.
+              if (error instanceof Error && /constraint|grammar/i.test(error.message)) {
+                try {
+                  return await runModel(InferenceMode.ONLY_ON_DEVICE, false, 12_000);
+                } catch (retryError) {
+                  if (forceOfflineOnly || priority === 'live') throw retryError;
+                }
+              } else if (forceOfflineOnly || priority === 'live') {
+                throw error;
+              }
+            }
+          }
+          if (forceOfflineOnly) throw new Error('On-device model is unavailable');
+          return runModel(InferenceMode.ONLY_IN_CLOUD, false, 15_000);
+        };
+        const inference = infer();
+        activeInferencePromise = inference;
+        let result;
+        try {
+          result = await inference;
+        } finally {
+          if (activeInferencePromise === inference) activeInferencePromise = null;
         }
 
         const source = result.response.inferenceSource;
@@ -427,15 +428,12 @@ ${promptText}
           note = 'Gemini Nano unavailable/busy — Firebase AI Logic used Cloud Fallback.';
         }
       } catch (err) {
-        console.warn('[ZeroLeak] All AI tiers fell back to local regex:', err);
         engineMode = 'local-regex-only';
         modelLabel = 'Offline Regex & Watchlist Guard';
         note =
           err instanceof Error
             ? `AI unavailable (${err.message})`
             : 'On-device & cloud AI unavailable; running local regex guard.';
-      } finally {
-        activeInferencePromise = null;
       }
     } else if (!ai) {
       note = 'Firebase not configured yet — running local regex & watchlist guard.';
