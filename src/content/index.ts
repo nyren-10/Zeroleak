@@ -280,15 +280,22 @@ function showInterceptCard(
   initialLeaks: DetectedLeak[],
   engineLabel: string,
   engineMode: 'on-device' | 'cloud-fallback' | 'local-regex-only',
-  latencyMs: number
+  latencyMs: number,
+  pendingAiRefine = false
 ) {
   removeInterceptCard();
 
   let currentStyle: MaskingStyle = maskingStyle;
+  let activeLeaks = initialLeaks;
+  let currentEngineLabel = engineLabel;
+  let currentEngineMode = engineMode;
+  let currentLatencyMs = latencyMs;
+  let cloudApplied = false;
+
   const buildForStyle = (style: MaskingStyle) =>
     buildMaskedPrompt(
       originalText,
-      initialLeaks.map((l) => ({
+      activeLeaks.map((l) => ({
         original: l.original,
         category: l.category,
         reason: l.reason,
@@ -311,10 +318,15 @@ function showInterceptCard(
 
   const header = document.createElement('div');
   header.className = 'zl-header';
-  header.innerHTML = `
-    <strong>Review ${built.leaks.length} flagged ${built.leaks.length === 1 ? 'item' : 'items'}</strong>
-    <small>${escapeHtml(engineLabel)}</small>
-  `;
+  const renderHeader = (subLabel: string) => {
+    header.innerHTML = `
+      <strong>Review ${built.leaks.length} flagged ${built.leaks.length === 1 ? 'item' : 'items'}</strong>
+      <small>${escapeHtml(subLabel)}</small>
+    `;
+  };
+  renderHeader(
+    pendingAiRefine ? `${currentEngineLabel} · Refining with Gemini Nano…` : currentEngineLabel
+  );
 
   const chipsWrap = document.createElement('div');
   chipsWrap.className = 'zl-matches';
@@ -398,10 +410,10 @@ function showInterceptCard(
           entry: {
             host: window.location.hostname,
             step: 'step1-masked',
-            engineMode,
-            modelLabel: engineLabel,
+            engineMode: currentEngineMode,
+            modelLabel: currentEngineLabel,
             secretsCount: built.leaks.length,
-            latencyMs,
+            latencyMs: currentLatencyMs,
             tokensPreview: built.leaks.map((l) => l.placeholder),
             details: `Sent ${built.leaks.length} masked ${built.leaks.length === 1 ? 'item' : 'items'} (${currentStyle})`,
           },
@@ -447,6 +459,7 @@ function showInterceptCard(
       }
 
       const audit = resp.audit;
+      cloudApplied = true;
       cloudResultBox.dataset.attention = String(audit.riskLevel !== 'low');
       activePromptToSend = () => audit.rewrittenMaskedPrompt;
       preview.textContent = audit.rewrittenMaskedPrompt;
@@ -541,6 +554,120 @@ function showInterceptCard(
   card.appendChild(cloudResultBox);
   card.appendChild(actions);
   document.documentElement.appendChild(card);
+
+  // If opened from 0ms local guard before AI finished, silently refine with Gemini Nano / Hybrid AI live
+  if (pendingAiRefine && originalText.trim().length >= 12) {
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'RUN_STEP1_HYBRID',
+          text: originalText,
+          host: window.location.hostname,
+          maskingStyle: currentStyle,
+          existingTokenMap: tokenMap,
+        } satisfies ExtensionMessage,
+        (resp: { ok: boolean; result?: LocalScanResult } | undefined) => {
+          if (chrome.runtime.lastError || !document.contains(card) || cloudApplied) return;
+          if (!resp?.ok || !resp.result) {
+            renderHeader(currentEngineLabel);
+            return;
+          }
+          const aiRes = resp.result;
+          currentEngineLabel = aiRes.engine.modelLabel;
+          currentEngineMode = aiRes.engine.mode;
+          currentLatencyMs = aiRes.engine.latencyMs;
+          if (aiRes.leaks.length > 0) {
+            activeLeaks = aiRes.leaks;
+            built = buildForStyle(currentStyle);
+            renderMaskState();
+          }
+          renderHeader(currentEngineLabel);
+        }
+      );
+    } catch {
+      renderHeader(currentEngineLabel);
+    }
+  }
+}
+
+function showPendingAiScanCard(editable: HTMLElement, text: string) {
+  removeInterceptCard();
+
+  const card = document.createElement('div');
+  card.id = 'zeroleak-intercept-card';
+  for (const evtName of ['pointerdown', 'mousedown', 'keydown']) {
+    card.addEventListener(evtName, (ev) => ev.stopPropagation());
+  }
+
+  const header = document.createElement('div');
+  header.className = 'zl-header';
+  header.innerHTML = `
+    <strong>Scanning draft…</strong>
+    <small>Checking locally with Gemini Nano AI before send</small>
+  `;
+
+  const row = document.createElement('div');
+  row.className = 'zl-secondary';
+  const skipBtn = document.createElement('button');
+  skipBtn.type = 'button';
+  skipBtn.textContent = 'Send without waiting';
+  let cancelled = false;
+  skipBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    cancelled = true;
+    removeInterceptCard();
+    triggerProgrammaticSubmit(editable);
+  });
+  row.appendChild(skipBtn);
+
+  card.appendChild(header);
+  card.appendChild(row);
+  document.documentElement.appendChild(card);
+
+  let settled = false;
+  const finish = (res: LocalScanResult | null) => {
+    if (settled || cancelled) return;
+    settled = true;
+    window.clearTimeout(timer);
+    if (!document.contains(card)) return;
+
+    if (res && res.leaks.length > 0) {
+      showInterceptCard(
+        editable,
+        text,
+        res.leaks,
+        res.engine.modelLabel,
+        res.engine.mode,
+        res.engine.latencyMs,
+        false
+      );
+    } else {
+      removeInterceptCard();
+      triggerProgrammaticSubmit(editable);
+    }
+  };
+
+  const timer = window.setTimeout(() => finish(null), 12_000);
+  try {
+    chrome.runtime.sendMessage(
+      {
+        type: 'RUN_STEP1_HYBRID',
+        text,
+        host: window.location.hostname,
+        maskingStyle,
+        existingTokenMap: tokenMap,
+      } satisfies ExtensionMessage,
+      (resp: { ok: boolean; result?: LocalScanResult } | undefined) => {
+        if (chrome.runtime.lastError || !resp?.ok || !resp.result) {
+          finish(null);
+          return;
+        }
+        finish(resp.result);
+      }
+    );
+  } catch {
+    finish(null);
+  }
 }
 
 function createOrUpdatePill(quickCount: number, hasText: boolean) {
@@ -590,11 +717,10 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
   const text = readInputText(editable).trim();
   if (!text) return false;
 
-  if (
-    latestScanCache &&
-    latestScanCache.originalPrompt.trim() === text &&
-    latestScanCache.leaks.length > 0
-  ) {
+  const isCacheForThisText =
+    latestScanCache !== null && latestScanCache.originalPrompt.trim() === text;
+
+  if (isCacheForThisText && latestScanCache && latestScanCache.leaks.length > 0) {
     e.preventDefault();
     e.stopImmediatePropagation();
     showInterceptCard(
@@ -603,37 +729,47 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
       latestScanCache.leaks,
       latestScanCache.engine.modelLabel,
       latestScanCache.engine.mode,
-      latestScanCache.engine.latencyMs
+      latestScanCache.engine.latencyMs,
+      false
     );
     return true;
   }
 
   const start = performance.now();
   const candidates = runLocalRegexAndWatchlist(text, customRules);
-  if (candidates.length === 0) return false;
+  if (candidates.length > 0) {
+    const { maskedPrompt, leaks } = buildMaskedPrompt(
+      text,
+      candidates,
+      tokenMap,
+      maskingStyle
+    );
+    if (leaks.length > 0 && maskedPrompt !== text) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const ms = Math.max(1, Math.round(performance.now() - start));
+      showInterceptCard(
+        editable,
+        text,
+        leaks,
+        'Offline Regex & Watchlist Guard',
+        'local-regex-only',
+        ms,
+        !isCacheForThisText
+      );
+      return true;
+    }
+  }
 
-  const { maskedPrompt, leaks } = buildMaskedPrompt(
-    text,
-    candidates,
-    tokenMap,
-    maskingStyle
-  );
-  if (leaks.length === 0 || maskedPrompt === text) return false;
+  // If 0ms regex didn't flag anything and AI hasn't scanned this draft yet, pause briefly for Gemini Nano AI check
+  if (!isCacheForThisText && text.length >= 15) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    showPendingAiScanCard(editable, text);
+    return true;
+  }
 
-  e.preventDefault();
-  e.stopImmediatePropagation();
-  const ms = Math.max(1, Math.round(performance.now() - start));
-
-  // Trigger a fresh background Hybrid AI scan asynchronously if needed, and show instant card immediately
-  showInterceptCard(
-    editable,
-    text,
-    leaks,
-    'Offline Regex & Watchlist Guard',
-    'local-regex-only',
-    ms
-  );
-  return true;
+  return false;
 }
 
 function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean {
@@ -816,7 +952,7 @@ function processEditableActivity(editable: HTMLElement | null) {
     } catch {
       // Ignore stale extension context
     }
-  }, 1100);
+  }, 650);
 }
 
 function handleInputActivity(e: Event) {

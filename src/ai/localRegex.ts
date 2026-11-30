@@ -54,7 +54,7 @@ const LOCAL_PATTERNS: RegexPatternDef[] = [
     buildHint: summarizeAmountBucket,
   },
   {
-    regex: /(?:\+\d{1,3}[\s-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g,
+    regex: /(?<![A-Za-z0-9])(?:\+\d{1,3}[\s-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?![A-Za-z0-9])/g,
     category: 'PHONE',
     reason: 'Phone number detected locally',
     buildHint: () => 'phone contact',
@@ -97,6 +97,12 @@ const LOCATION_CUE_RE =
 const ORG_CUE_RE =
   /\b(?:at|in|from|with|for)[ \t]+([A-Z][A-Za-z0-9]{2,}(?:[Tt]ech|[Ss]oft|[Cc]orp|[Ll]abs|[Ww]orks|AI|[Cc]loud|[Hh]ealth|[Pp]ay|[Ff]in|[Bb]ank))\b/g;
 
+const LABELED_SECRET_RE =
+  /\b(?:api[\s_-]?key|secret[\s_-]?key|access[\s_-]?key|private[\s_-]?key|auth[\s_-]?token|bearer[\s_-]?token|secret|token|password|passcode|passwd|pwd|pin|otp|cvv|credential)\b[ \t]*(?:is|of|:|=|-|–)[ \t]*([A-Za-z0-9_./+=-]{5,})/gi;
+
+const MIXED_SECRET_RE =
+  /(?<![A-Za-z0-9])(?=[A-Za-z0-9_-]{12,}\b)(?=[A-Za-z0-9_-]*[A-Za-z]{3,})(?=[A-Za-z0-9_-]*\d{3,})[A-Za-z0-9_-]{12,}(?![A-Za-z0-9])/g;
+
 const SALARY_AMOUNT_RE =
   /\b(?:[Ss]alary|[Pp]ay|CTC|ctc|[Ss]tipend|[Ww]age|[Cc]ompensation|[Bb]udget|[Ii]nvoice|[Ff]ee|[Pp]rice|[Bb]onus|[Rr]ent|[Mm]aking|[Ee]arns?|[Ii]ncome|[Ww]orth)\b[ \t]*(?:is|of|around|about|:|=|-|–)?[ \t]*(\d[\d,]*(?:\.\d+)?(?:[ \t]*[kKmMbB])?)\b/g;
 
@@ -118,13 +124,44 @@ export function runLocalRegexAndWatchlist(
   customRules: CustomRule[] = []
 ): LeakCandidate[] {
   const candidates: LeakCandidate[] = [];
-  const claimedAsAmount = new Set<string>();
+  const claimedNonPhone = new Set<string>();
 
-  // Run salary/payment detection FIRST so "salary -1000000000" is never misclassified as PHONE
+  // Run labeled API keys / tokens / passwords FIRST so trailing digits are never misread as PHONE
+  for (const match of text.matchAll(LABELED_SECRET_RE)) {
+    const val = match[1]?.trim();
+    if (val) {
+      claimedNonPhone.add(val);
+      candidates.push({
+        original: val,
+        category: 'SECRET',
+        reason: 'API key, token, or credential label detected locally',
+        contextHint: 'API credential token',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(MIXED_SECRET_RE)) {
+    const val = match[0]?.trim();
+    if (val) {
+      claimedNonPhone.add(val);
+      candidates.push({
+        original: val,
+        category: 'SECRET',
+        reason: 'Alphanumeric key or secret identifier detected locally',
+        contextHint: 'secret identifier',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  // Run salary/payment detection before PHONE so "salary -1000000000" is never misclassified as PHONE
   for (const match of text.matchAll(SALARY_AMOUNT_RE)) {
     const val = match[1]?.trim();
     if (val) {
-      claimedAsAmount.add(val);
+      claimedNonPhone.add(val);
       candidates.push({
         original: val,
         category: 'AMOUNT',
@@ -142,16 +179,18 @@ export function runLocalRegexAndWatchlist(
     for (const match of matches) {
       if (def.category === 'PHONE') {
         const cleanDigits = match.replace(/\D/g, '');
-        if (claimedAsAmount.has(match.trim()) || claimedAsAmount.has(cleanDigits)) {
-          continue;
-        }
+        const alreadyClaimed =
+          claimedNonPhone.has(match.trim()) ||
+          claimedNonPhone.has(cleanDigits) ||
+          Array.from(claimedNonPhone).some((v) => v.includes(match.trim()));
+        if (alreadyClaimed) continue;
         // Skip obvious round powers of 10 like 1000000000 unless formatted with + or separators
         if (/^10{8,}$/.test(match.trim())) {
           continue;
         }
       }
-      if (def.category === 'AMOUNT') {
-        claimedAsAmount.add(match.trim());
+      if (def.category === 'AMOUNT' || def.category === 'SECRET') {
+        claimedNonPhone.add(match.trim());
       }
       candidates.push({
         original: match,
