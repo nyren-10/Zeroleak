@@ -152,7 +152,7 @@ chrome.runtime.onMessage.addListener(
               existingTokenMap: message.existingTokenMap,
               customRules,
             } satisfies ExtensionMessage,
-            18_000
+            26_000
           );
 
           if (resp?.ok && resp.result) {

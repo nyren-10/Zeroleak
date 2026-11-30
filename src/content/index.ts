@@ -625,7 +625,11 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
   document.documentElement.appendChild(card);
 
   let settled = false;
-  const finish = (res: LocalScanResult | null) => {
+  const finish = (
+    res: LocalScanResult | null,
+    explicitlyClean: boolean,
+    errMsg?: string
+  ) => {
     if (settled || cancelled) return;
     settled = true;
     window.clearTimeout(timer);
@@ -641,13 +645,27 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
         res.engine.latencyMs,
         false
       );
-    } else {
+      return;
+    }
+
+    if (explicitlyClean) {
       removeInterceptCard();
       triggerProgrammaticSubmit(editable);
+      return;
     }
+
+    // Never silently send unmasked text on timeout or error — let the user decide!
+    header.innerHTML = `
+      <strong>AI scan paused</strong>
+      <small>${escapeHtml(errMsg || 'On-device AI took too long. Send anyway or retry.')}</small>
+    `;
+    skipBtn.textContent = 'Send original anyway';
   };
 
-  const timer = window.setTimeout(() => finish(null), 12_000);
+  const timer = window.setTimeout(
+    () => finish(null, false, 'On-device AI scan timed out after 26s.'),
+    26_000
+  );
   try {
     chrome.runtime.sendMessage(
       {
@@ -657,16 +675,20 @@ function showPendingAiScanCard(editable: HTMLElement, text: string) {
         maskingStyle,
         existingTokenMap: tokenMap,
       } satisfies ExtensionMessage,
-      (resp: { ok: boolean; result?: LocalScanResult } | undefined) => {
-        if (chrome.runtime.lastError || !resp?.ok || !resp.result) {
-          finish(null);
+      (resp: { ok: boolean; result?: LocalScanResult; error?: string } | undefined) => {
+        if (chrome.runtime.lastError) {
+          finish(null, false, 'Extension updated — refresh this tab or click Send original.');
           return;
         }
-        finish(resp.result);
+        if (!resp?.ok || !resp.result) {
+          finish(null, false, resp?.error || 'Could not complete AI check.');
+          return;
+        }
+        finish(resp.result, resp.result.leaks.length === 0);
       }
     );
   } catch {
-    finish(null);
+    finish(null, false, 'Extension reloaded — refresh this tab once.');
   }
 }
 
@@ -774,7 +796,7 @@ function tryInterceptPromptSubmission(e: Event, editable: HTMLElement | null): b
 
 function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean {
   let parent: HTMLElement | null = editable;
-  for (let i = 0; i < 10 && parent; i++) {
+  for (let i = 0; i < 14 && parent; i++) {
     if (parent.contains(btn)) return true;
     parent = parent.parentElement;
   }
@@ -783,7 +805,7 @@ function isButtonNearEditable(btn: HTMLElement, editable: HTMLElement): boolean 
 
 function findEditableNearButton(btn: HTMLElement): HTMLElement | null {
   let parent: HTMLElement | null = btn.parentElement;
-  for (let i = 0; i < 10 && parent; i++) {
+  for (let i = 0; i < 14 && parent; i++) {
     const inside = Array.from(
       parent.querySelectorAll<HTMLElement>(
         '#prompt-textarea, div.ProseMirror, rich-textarea [contenteditable], [contenteditable], [role="textbox"], textarea'
@@ -809,17 +831,13 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     return false;
   }
 
-  // Must belong to the same composer/form wrapper as the active prompt box
-  if (!isButtonNearEditable(btn, editable)) {
-    return false;
-  }
-
   // Note: use word-boundary checks so Angular's "mat-mdc-tooltip-trigger" doesn't match "tool"!
   const attrs = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('data-testid') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''} ${(btn as HTMLButtonElement).type || ''}`;
   if (EXCLUDED_BUTTON_WORDS_RE.test(attrs)) {
     return false;
   }
   const lower = attrs.toLowerCase();
+  // Explicit Send/Submit buttons anywhere in the composer region
   if (
     lower.includes('send') ||
     lower.includes('submit') ||
@@ -829,6 +847,9 @@ function isLikelySendButton(btn: HTMLElement, editable: HTMLElement): boolean {
     return true;
   }
   // Icon-only button in same composer wrapper on the right/bottom side
+  if (!isButtonNearEditable(btn, editable)) {
+    return false;
+  }
   const hasSvg = Boolean(btn.querySelector('svg, mat-icon'));
   const txt = (btn.innerText || '').trim();
   if (hasSvg && txt.length === 0) {

@@ -228,12 +228,12 @@ export async function scanPromptLocally(
 
         const sensitivityHint =
           policy.sensitivityLevel === 'strict'
-            ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical terms, and internal product names.'
-            : 'Flag real names of people, company/organization names, monetary amounts, specific cities/locations, emails, phone numbers, credentials, and confidential project details.';
+            ? 'Be strict: also flag project codenames, job titles paired with companies, dates, salaries, medical diagnoses/medications/patient IDs, and internal product names.'
+            : 'Flag real names of people (e.g. Mrs. Verma), company/organization names, monetary amounts/salaries, specific cities/locations, medical conditions/medications/treatments/patient or bed numbers (e.g. insulin, bed 4), emails, phone numbers, credentials/API keys, and confidential business plans.';
 
         const instruction = `Extract exact sensitive substrings verbatim from the prompt for privacy masking.
 ${sensitivityHint}
-For each item, give a 2-4 word non-identifying contextHint (e.g. "IT firm", "~5k INR", "tech hub", "employee").
+For each item, give a 2-4 word non-identifying contextHint (e.g. "IT firm", "~5k INR", "medication", "patient name", "API key").
 Return ONLY JSON: {"entities":[{"text":"exact substring","category":"PERSON|ORG|AMOUNT|EMAIL|PHONE|SECRET|LOCATION","reason":"brief reason","contextHint":"2-4 words"}]}.
 
 Prompt:
@@ -243,7 +243,7 @@ ${promptText}
 
         const result = await withTimeout(
           model.generateContent(instruction),
-          15_000,
+          25_000,
           'Hybrid scan'
         );
         const source = result.response.inferenceSource;

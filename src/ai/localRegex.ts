@@ -115,6 +115,12 @@ const LABELED_PERSON_RE =
 const LABELED_LOCATION_RE =
   /\b(?:[Cc]ity|[Ll]ocation|[Aa]ddress|[Oo]ffice|[Bb]ranch)\b[ \t]*(?:is|:|=|-|–)[ \t]*([A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?)\b/g;
 
+const MEDICAL_ROOM_RE =
+  /\b(?:bed|ward|room|icu|cabin|patient(?:\s+id)?)[ \t]*(?:#|no\.?|number|:|-)?[ \t]*[A-Z0-9-]*\d+[A-Z0-9-]*\b/gi;
+
+const MEDICAL_TERMS_RE =
+  /\b(?:insulin|metformin|chemotherapy|radiotherapy|dialysis|biopsy|diabetes|diabetic|hypertension|asthma|cancer|tumor|tumour|lymphoma|leukemia|hiv|hepatitis|tuberculosis|depression|bipolar|schizophrenia|pregnancy|pregnant|miscarriage|cardiac|arrhythmia|angioplasty|stent|antidepressant|ibuprofen|paracetamol|amoxicillin|prescription|diagnosed(?:\s+with)?)\b/gi;
+
 /**
  * Deterministic 0ms local scanner that catches structured PII, financial figures,
  * bare salary amounts, API keys, contextual name/org/location cues, and watchlist rules.
@@ -225,6 +231,35 @@ export function runLocalRegexAndWatchlist(
         category: 'PERSON',
         reason: 'Person name label detected locally',
         contextHint: 'individual contact',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(MEDICAL_ROOM_RE)) {
+    const val = match[0]?.trim();
+    if (val) {
+      claimedNonPhone.add(val);
+      candidates.push({
+        original: val,
+        category: 'LOCATION',
+        reason: 'Patient room, bed, or ward identifier detected locally',
+        contextHint: 'hospital unit',
+        source: 'local-regex',
+        confidence: 'high',
+      });
+    }
+  }
+
+  for (const match of text.matchAll(MEDICAL_TERMS_RE)) {
+    const val = match[0]?.trim();
+    if (val) {
+      candidates.push({
+        original: val,
+        category: 'SECRET',
+        reason: 'Protected medical / health information (PHI) detected locally',
+        contextHint: 'medical treatment/condition',
         source: 'local-regex',
         confidence: 'high',
       });
